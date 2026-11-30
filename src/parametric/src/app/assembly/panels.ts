@@ -16,7 +16,7 @@ import {
 } from '../../model/assembly';
 import { type Geo, fittingMates, initialMateSettings, mateProblem, placeGeo, relativePlacement } from '../../assembly/solver';
 import {
-  EXT, acceptList, cloudVersion, download, isSolidWorksFile, isStepFile, listParts, loadPart, locationLabel, pickCloudFile, pickDeviceFile, readIndexEntry, safeName, sameLocation, versionChanged,
+  EXT, IMPORT_EXTS, acceptList, cloudVersion, download, isIgesFile, isSolidWorksFile, isStepFile, listParts, loadPart, locationLabel, pickCloudFile, pickDeviceFile, readIndexEntry, safeName, sameLocation, versionChanged,
   type FileEntry, type FileVersion, type Location,
 } from '../../platform/files';
 import { cloudAvailable, puter, storageError } from '../../platform/puter';
@@ -64,7 +64,7 @@ function partFrom(text: string, name: string): PartDocument | null {
 
 /**
  * Asks which part to insert: parts in the cloud or this browser (as the Open
- * dialog lists them), a file from the device (a part, or a STEP model, which
+ * dialog lists them), a file from the device (a part, or a STEP or IGES model, which
  * becomes a part kept inside the assembly) or one picked in Puter.
  */
 export async function pickPart(app: App): Promise<PickedPart | null> {
@@ -75,7 +75,7 @@ export async function pickPart(app: App): Promise<PickedPart | null> {
   const list = h('div', { class: 'file-list', role: 'list' });
   let chosen: FileEntry | null = null;
   let close: ((v: string | null) => void) | null = null;
-  if (!entries.length) list.replaceChildren(h('p', {}, 'No saved parts yet. Save a part first, or insert a part or STEP file from this device.'));
+  if (!entries.length) list.replaceChildren(h('p', {}, 'No saved parts yet. Save a part first, or insert a part, STEP or IGES file from this device.'));
   for (const e of entries) {
     const b = h('button', { class: 'file-item', type: 'button' },
       h('span', { 'aria-hidden': 'true', style: { color: e.location.type === 'cloud' ? 'var(--accent)' : 'var(--text-3)' } }, icon(e.location.type === 'cloud' ? 'cloud' : 'device', 18)),
@@ -109,7 +109,7 @@ export async function pickPart(app: App): Promise<PickedPart | null> {
     return fromFile(app, r.blob, r.fileName, r.location, r.version);
   }
   if (v === 'device') {
-    const file = await pickDeviceFile(acceptList([EXT, '.json', '.step', '.stp', '.sldprt']));
+    const file = await pickDeviceFile(acceptList([EXT, '.json', ...IMPORT_EXTS]));
     if (!file || signal.aborted) return null;
     return fromFile(app, file, file.name, null, null);
   }
@@ -118,11 +118,13 @@ export async function pickPart(app: App): Promise<PickedPart | null> {
 
 async function fromFile(app: App, blob: Blob, fileName: string, loc: Location | null, version: FileVersion | null): Promise<PickedPart | null> {
   const base = safeName(fileName.replace(/\.[^.]+$/, ''));
-  if (isStepFile(fileName) || isSolidWorksFile(fileName)) {
+  if (isStepFile(fileName) || isIgesFile(fileName) || isSolidWorksFile(fileName)) {
     if (/\.(sldasm|slddrw)$/i.test(fileName)) { toast({ kind: 'error', message: `${fileName} is not a SolidWorks part. Insert parts (.sldprt) one by one.` }); return null; }
     let step: string;
     try {
-      step = isStepFile(fileName) ? await blob.text() : (await app.kernel.convertSolidWorks(new Uint8Array(await blob.arrayBuffer()), fileName)).step;
+      step = isStepFile(fileName) ? await blob.text()
+        : isIgesFile(fileName) ? (await app.kernel.convertIges(await blob.text(), base || 'Part')).step
+        : (await app.kernel.convertSolidWorks(new Uint8Array(await blob.arrayBuffer()), fileName)).step;
     } catch (e) {
       toast({ kind: 'error', title: 'Could not insert the file', message: (e as Error).message });
       return null;

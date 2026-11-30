@@ -1280,7 +1280,7 @@ for (const change of ['edits', 'a new part'] as const) test(`saving before New k
   expect(errors).toEqual([]);
 });
 
-for (const command of ['importStep', 'openDevice'] as const) for (const stage of ['convertSolidWorks', 'checkImport'] as const) test(`a ${command} finishing ${stage} after New does not modify the new part`, async ({ page }) => {
+for (const command of ['importStep', 'openDevice'] as const) for (const stage of ['convertSolidWorks', 'convertIges', 'checkImport'] as const) test(`a ${command} finishing ${stage} after New does not modify the new part`, async ({ page }) => {
   const errors = await openApp(page);
   await page.getByRole('button', { name: /New part/ }).click();
   await app(page);
@@ -1291,6 +1291,9 @@ for (const command of ['importStep', 'openDevice'] as const) for (const stage of
     if (stage === 'convertSolidWorks') {
       const convert = w.__parametric.kernel.convertSolidWorks.bind(w.__parametric.kernel);
       w.__parametric.kernel.convertSolidWorks = async (...args) => { const result = await convert(...args); w.importStarted = true; await gate; return result; };
+    } else if (stage === 'convertIges') {
+      const convert = w.__parametric.kernel.convertIges.bind(w.__parametric.kernel);
+      w.__parametric.kernel.convertIges = async (...args) => { const result = await convert(...args); w.importStarted = true; await gate; return result; };
     } else {
       const check = w.__parametric.kernel.checkImport.bind(w.__parametric.kernel);
       w.__parametric.kernel.checkImport = async (...args) => { const result = await check(...args); w.importStarted = true; await gate; return result; };
@@ -1301,7 +1304,7 @@ for (const command of ['importStep', 'openDevice'] as const) for (const stage of
     const w = window as unknown as { __parametric: import('../../src/app/app').App; pendingImport: Promise<void> };
     w.pendingImport = Promise.resolve(w.__parametric.commands.get(command)!.run());
   }, command);
-  const path = decodeURIComponent(new URL('../fixtures/sldprt/cube-hole-sw2022.sldprt', import.meta.url).pathname);
+  const path = decodeURIComponent(new URL(stage === 'convertIges' ? '../fixtures/iges/plate-brep.igs' : '../fixtures/sldprt/cube-hole-sw2022.sldprt', import.meta.url).pathname);
   await (await chooser).setFiles(path);
   await page.waitForFunction(() => (window as unknown as { importStarted: boolean }).importStarted);
   await page.evaluate(async () => { await (window as unknown as { __parametric: import('../../src/app/app').App }).__parametric.commands.get('new')!.run(); });
@@ -2154,7 +2157,7 @@ test('device file pickers name the media types of the files they open, and accep
       const chooser = page.waitForEvent('filechooser');
       await page.evaluate((c) => { void (window as unknown as { __parametric: AppHandle }).__parametric.commands.run(c); }, command);
       const accept = (await (await chooser).element().getAttribute('accept'))!.split(',');
-      expect(accept).toEqual(expect.arrayContaining(['.step', '.stp', '.sldprt', 'model/step']));
+      expect(accept).toEqual(expect.arrayContaining(['.step', '.stp', '.igs', '.iges', '.sldprt', 'model/step', 'model/iges']));
       if (command === 'openDevice') expect(accept).toEqual(expect.arrayContaining(['.parametric', 'application/json']));
       expect(accept.includes('application/octet-stream')).toBe(ios);
     }

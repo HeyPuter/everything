@@ -8,6 +8,7 @@
 // KernelRestartError instead of waiting forever.
 
 import type { SolidWorksImport } from '../formats/sldprt';
+import type { IgesImport } from './iges';
 import type { Id } from '../model/types';
 import type { AsmPartBuild, AsmRequest, AsmSceneItem } from './assembly';
 import type { BuildRequest, BuildResult, FeaSurface, FlatPatternResult, MassProperties, MeasureResult, MeasureTarget, MeshData, ProjectionRequest, ProjectionResult, WeldVolumes, WorkerRequest, WorkerResponse } from './protocol';
@@ -286,8 +287,8 @@ export class KernelClient {
     return this.call({ type: 'measure', a, b });
   }
 
-  /** `name` is the part's name, written into a STEP file as its product's name. */
-  exportFile(format: 'step' | 'stl', quality = 1, name?: string): Promise<Uint8Array> {
+  /** `name` is the part's name, written into a STEP or IGES file as its product's name. */
+  exportFile(format: 'step' | 'iges' | 'stl', quality = 1, name?: string): Promise<Uint8Array> {
     return this.call({ type: 'export', format, quality, name });
   }
 
@@ -303,6 +304,11 @@ export class KernelClient {
   /** Converts a SolidWorks part file to STEP text. Rejects with a readable message. */
   convertSolidWorks(data: Uint8Array, name: string): Promise<SolidWorksImport> {
     return this.call({ type: 'convertSolidWorks', data, name });
+  }
+
+  /** Converts an IGES file to STEP text. Rejects with a readable message. */
+  convertIges(text: string, name: string): Promise<IgesImport> {
+    return this.call({ type: 'convertIges', text, name });
   }
 
   /** Returns null when the STEP text imports cleanly, else an error message. */

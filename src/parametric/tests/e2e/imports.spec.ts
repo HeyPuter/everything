@@ -111,7 +111,7 @@ test('a body imported while a sketch is open stays when the sketch changes are d
   expect(errors).toEqual([]);
 });
 
-test('Import refuses a file that is not a STEP or SolidWorks model, saying what it takes', async ({ page }) => {
+test('Import refuses a file that is not a STEP, IGES or SolidWorks model, saying what it takes', async ({ page }) => {
   type A = import('../../src/app/app').App;
   const errors = await openApp(page);
   await page.getByRole('button', { name: /New part/ }).click();
@@ -120,7 +120,7 @@ test('Import refuses a file that is not a STEP or SolidWorks model, saying what 
   await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.commands.run('importStep'));
   const text = JSON.stringify({ format: 'parametric-part', version: 1, name: 'Other', units: 'MMGS', features: [] });
   await (await chooser).setFiles({ name: 'Other.parametric', mimeType: 'application/json', buffer: (globalThis as unknown as { Buffer: { from(s: string): never } }).Buffer.from(text) });
-  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('Other.parametric is not a STEP file (.step, .stp) or a SolidWorks part (.sldprt). To work on a part file, open it with Open.');
+  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('Other.parametric is not a STEP file (.step, .stp), an IGES file (.igs, .iges) or a SolidWorks part (.sldprt). To work on a part file, open it with Open.');
   expect(await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.store.doc.features.length)).toBe(0);
   expect(errors).toEqual([]);
 });
@@ -133,6 +133,68 @@ test('Open from device refuses a file Parametric does not open, saying which fil
   const chooser = page.waitForEvent('filechooser');
   await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.commands.run('openDevice'));
   await (await chooser).setFiles({ name: 'bracket.stl', mimeType: 'model/stl', buffer: (globalThis as unknown as { Buffer: { from(s: string): never } }).Buffer.from('solid x\nendsolid x\n') });
-  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('bracket.stl is not a file Parametric opens. Choose a part (.parametric), a STEP file (.step, .stp) or a SolidWorks part (.sldprt).');
+  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('bracket.stl is not a file Parametric opens. Choose a part (.parametric), a STEP file (.step, .stp), an IGES file (.igs, .iges) or a SolidWorks part (.sldprt).');
+  expect(errors).toEqual([]);
+});
+
+test('an IGES export opened again makes a new part with the same solid', async ({ page }) => {
+  type A = import('../../src/app/app').App;
+  const errors = await openApp(page);
+  await page.getByRole('button', { name: /Mounting Bracket/ }).click();
+  await expect(page.getByRole('treeitem', { name: 'Fillet1' })).toBeVisible();
+  const { iges, volume } = await page.evaluate(async () => {
+    const app = (window as unknown as { __parametric: A }).__parametric;
+    await app.whenBuilt();
+    const iges = new TextDecoder().decode(await app.kernel.exportFile('iges', 1, app.store.doc.name));
+    return { iges, volume: (await app.kernel.massProperties())!.volume };
+  });
+  expect(iges).toMatch(/^.{72}S0000001$/m);
+  expect(iges).toContain('16HMounting Bracket');
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.commands.run('openDevice'));
+  await (await chooser).setFiles({ name: 'bracket.IGS', mimeType: 'model/iges', buffer: (globalThis as unknown as { Buffer: { from(s: string): never } }).Buffer.from(iges) });
+  await expect(page).toHaveTitle('* bracket - Parametric');
+  await expect(page.getByRole('treeitem', { name: 'Imported1' })).toBeVisible();
+  const reopened = await page.evaluate(async () => {
+    const app = (window as unknown as { __parametric: A }).__parametric;
+    await app.whenBuilt();
+    const f = app.store.doc.features[0];
+    return { volume: (await app.kernel.massProperties())!.volume, fileName: f.type === 'import' ? f.fileName : '', format: f.type === 'import' ? f.format : '' };
+  });
+  expect(reopened.fileName).toBe('bracket.IGS');
+  expect(reopened.format).toBe('step');
+  expect(reopened.volume).toBeCloseTo(volume, 1);
+  await expect(page.locator('.ti.error')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Import inserts an IGES model written in inches as a body in millimetres', async ({ page }) => {
+  type A = import('../../src/app/app').App;
+  const errors = await openApp(page);
+  await page.getByRole('button', { name: /New part/ }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.commands.run('importStep'));
+  await (await chooser).setFiles(decodeURIComponent(new URL('../fixtures/iges/plate-faces-inch.igs', import.meta.url).pathname));
+  await expect(page.getByRole('treeitem', { name: 'Imported1' })).toBeVisible();
+  const volume = await page.evaluate(async () => {
+    const app = (window as unknown as { __parametric: A }).__parametric;
+    await app.whenBuilt();
+    return (await app.kernel.massProperties())!.volume;
+  });
+  // A 30 x 20 x 10 plate with a 6 mm hole and one edge rounded at 4 mm.
+  expect(volume).toBeCloseTo(6000 - Math.PI * 9 * 10 - 10 * (16 - 4 * Math.PI), 2);
+  await expect(page.locator('.ti.error')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('an IGES file with no surfaces is refused with the reason, and the part is left alone', async ({ page }) => {
+  type A = import('../../src/app/app').App;
+  const errors = await openApp(page);
+  await page.getByRole('button', { name: /New part/ }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.commands.run('importStep'));
+  await (await chooser).setFiles({ name: 'notes.iges', mimeType: 'model/iges', buffer: (globalThis as unknown as { Buffer: { from(s: string): never } }).Buffer.from('just some text\n') });
+  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('This is not an IGES file, or it has no entities.');
+  expect(await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.store.doc.features.length)).toBe(0);
   expect(errors).toEqual([]);
 });

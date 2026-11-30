@@ -217,11 +217,13 @@ export type WorkerRequest =
   | { id: number; type: 'weldVolumes' }
   | { id: number; type: 'project'; views: ProjectionRequest[] }
   | { id: number; type: 'measure'; a: MeasureTarget; b: MeasureTarget }
-  | { id: number; type: 'export'; format: 'step' | 'stl' | 'brep'; quality: number; name?: string }
+  | { id: number; type: 'export'; format: 'step' | 'iges' | 'stl' | 'brep'; quality: number; name?: string }
   | { id: number; type: 'checkImport'; format: 'step'; text: string }
   /** The solid's boundary for the stress analysis mesher, at a chordal tolerance (mm). */
   | { id: number; type: 'feaSurface'; tolerance: number }
   | { id: number; type: 'convertSolidWorks'; data: Uint8Array; name: string }
+  /** Reads an IGES file into STEP text for the regular import path. */
+  | { id: number; type: 'convertIges'; text: string; name: string }
   /** Assemblies: building their parts and the placed components (see assembly.ts). */
   | { id: number; type: 'asm'; req: AsmRequest }
   /** Development builds only: fail on purpose to test recovery. */
