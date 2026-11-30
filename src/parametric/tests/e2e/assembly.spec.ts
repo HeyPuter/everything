@@ -1,5 +1,6 @@
 import { type Page, expect, test } from '@playwright/test';
 import { chooseTheme, openApp } from './helpers';
+import { IgesWriter } from '../../src/formats/iges/write';
 
 type A = import('../../src/app/app').App;
 
@@ -573,6 +574,30 @@ test('Insert Components refuses the assembly itself, another assembly and a file
   await fromDevice({ name: 'notes.json', mimeType: 'application/json', buffer: bytes('{"hello": 1}') });
   await expect(notifications).toContainText('Could not insert the part');
   expect(await page.evaluate(() => (window as unknown as { __parametric: A }).__parametric.assembly!.doc.components.length)).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('Insert Components reads an IGES file, saying when its surfaces do not close into a solid', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.getByRole('button', { name: /New part/ }).click();
+  await page.waitForFunction(() => (window as unknown as { __parametric?: A }).__parametric?.kernelReady);
+  await makePart(page, 'Block', BLOCK);
+  await page.evaluate(() => { void (window as unknown as { __parametric: A }).__parametric.commands.run('newAssembly'); });
+  await insert(page, 'Block');
+  // One square surface: an open sheet.
+  const w = new IgesWriter();
+  const srf = w.add(128, [1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0, 0, 1, 0, 1], { status: '00010000' });
+  const corners = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
+  const sides = corners.map((p, i) => w.add(110, [...p, ...corners[(i + 1) % 4]], { status: '00010000' }));
+  w.add(144, [srf, 1, 0, w.add(142, [1, srf, 0, w.add(102, [4, ...sides], { status: '00010000' }), 2], { status: '00010000' })]);
+  const iges = w.toString({ name: 'Sheet', fileName: 'sheet.igs', resolution: 1e-6 });
+  void page.evaluate(() => { (window as unknown as { __parametric: A }).__parametric.commands.run('insertComponent'); });
+  const dlg = page.getByRole('dialog', { name: 'Insert Components' });
+  const chooser = page.waitForEvent('filechooser');
+  await dlg.getByRole('button', { name: 'From device...' }).click();
+  await (await chooser).setFiles({ name: 'sheet.igs', mimeType: 'model/iges', buffer: (globalThis as unknown as { Buffer: { from(s: string): never } }).Buffer.from(iges) });
+  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('The surfaces of sheet.igs do not close into a solid, so they are imported as surfaces.');
+  await expect(page.getByRole('tree', { name: 'Assembly design tree' }).getByRole('treeitem', { name: /sheet<1>/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

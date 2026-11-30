@@ -25,6 +25,7 @@ import { icon } from '../../ui/icons';
 import { showDialog, toast } from '../../ui/overlay';
 import type { App } from '../app';
 import { formatGroup } from '../dialogs';
+import { igesWarning } from '../fileops';
 import { type PickFilter, type SelBoxItem, PropertyPanel, SelectionBox, checkbox, numberField, section, segmented, selectField } from '../pm';
 import type { SelItem } from '../selection';
 import type { AssemblyMode } from './mode';
@@ -123,7 +124,7 @@ async function fromFile(app: App, blob: Blob, fileName: string, loc: Location | 
     let step: string;
     try {
       step = isStepFile(fileName) ? await blob.text()
-        : isIgesFile(fileName) ? (await app.kernel.convertIges(await blob.text(), base || 'Part')).step
+        : isIgesFile(fileName) ? await readIges(app, blob, fileName, base || 'Part')
         : (await app.kernel.convertSolidWorks(new Uint8Array(await blob.arrayBuffer()), fileName)).step;
     } catch (e) {
       toast({ kind: 'error', title: 'Could not insert the file', message: (e as Error).message });
@@ -142,6 +143,19 @@ async function fromFile(app: App, blob: Blob, fileName: string, loc: Location | 
   if (!doc) return null;
   if (loc) doc.name = base;
   return { doc, source: loc, version };
+}
+
+/** An IGES file as STEP text, saying what the import left out (as opening it does). */
+async function readIges(app: App, blob: Blob, fileName: string, name: string): Promise<string> {
+  const done = toast({ message: `Reading ${fileName}...`, timeout: 0 });
+  try {
+    const r = await app.kernel.convertIges(await blob.text(), name);
+    const warning = igesWarning(r, fileName);
+    if (warning) toast({ kind: 'warning', message: warning, timeout: 9000 });
+    return r.step;
+  } finally {
+    done();
+  }
 }
 
 /** Embeds the part (once) and places a new component of it. */

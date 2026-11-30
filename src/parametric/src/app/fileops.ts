@@ -701,10 +701,8 @@ export class FileOps {
     const done = toast({ message: `Reading ${fileName}...`, timeout: 0 });
     try {
       const r = await this.app.kernel.convertIges(text, fileName.replace(/\.[^.]+$/, ''));
-      const notes: string[] = [];
-      if (r.skipped) notes.push(`${r.skipped} ${r.skipped === 1 ? 'surface' : 'surfaces'} of ${fileName} could not be read.`);
-      if (r.sheets) notes.push(r.solids ? `Some surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.` : `The surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.`);
-      if (notes.length) toast({ kind: 'warning', message: notes.join(' '), timeout: 9000 });
+      const warning = igesWarning(r, fileName);
+      if (warning) toast({ kind: 'warning', message: warning, timeout: 9000 });
       return r.step;
     } catch (e) {
       toast({ kind: 'error', title: 'Could not read the IGES file', message: (e as Error).message });
@@ -1018,6 +1016,14 @@ function tooLarge(size: number, fileName: string): boolean {
   if (size <= (step || iges ? STEP_LIMIT : solidWorks ? SOLIDWORKS_LIMIT : PART_LIMIT)) return false;
   toast({ kind: 'error', message: step ? 'This STEP file is too large to import (60 MB limit).' : iges ? 'This IGES file is too large to import (60 MB limit).' : solidWorks ? 'This SolidWorks file is too large to open (200 MB limit).' : 'This file is too large to open as a part (200 MB limit).' });
   return true;
+}
+
+/** What an IGES import left out or could not close into solids, or null when it read everything. */
+export function igesWarning(r: { skipped: number; solids: number; sheets: number }, fileName: string): string | null {
+  const notes: string[] = [];
+  if (r.skipped) notes.push(`${r.skipped} ${r.skipped === 1 ? 'surface' : 'surfaces'} of ${fileName} could not be read.`);
+  if (r.sheets) notes.push(r.solids ? `Some surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.` : `The surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.`);
+  return notes.length ? notes.join(' ') : null;
 }
 
 const OPENS = [EXT, '.json', ...IMPORT_EXTS];
