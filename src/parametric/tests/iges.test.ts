@@ -400,6 +400,21 @@ describe('IGES with the geometry kernel', () => {
     cutter.delete();
   });
 
+  it('leaves out faces with no area rather than reading them as surfaces or solids of their own', async () => {
+    // Shelling a smooth loft outwards leaves four sliver faces of no area where the rounds meet the top.
+    const b = await built([
+      sketch('A', rect(-10, -10, 10, 10)),
+      { id: 'P1', name: 'P1', type: 'plane', ref: { kind: 'base', plane: 'front' }, offset: 20, flip: false },
+      sketch('B', circle(0, 0, 5), { kind: 'feature', id: 'P1' }),
+      { id: 'L', name: 'L', type: 'loft', profiles: ['A', 'B'], cut: false, ruled: false },
+      { id: 'SH', name: 'SH', type: 'shell', faces: [], thickness: 1, outward: true },
+    ]);
+    const body = b.currentShapes().body!;
+    const r = await importIges(text(b.exportIges('Shelled')), 'Shelled');
+    expect(r).toMatchObject({ solids: 1, sheets: 0, faces: subShapes(body, 'face').length - 4 });
+    expect(volume(await readStep(r.step)) / volume(body)).toBeCloseTo(1, 4);
+  }, 60_000);
+
   it('says what is wrong with a file it cannot import', async () => {
     await expect(importIges('not an IGES file', 'x')).rejects.toThrow(/not an IGES file/);
     const w = new IgesWriter();

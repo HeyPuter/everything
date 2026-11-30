@@ -505,6 +505,17 @@ function sew(faces: Sh[], tol: number): { shape: Sh; free: number } {
   }
 }
 
+function faceArea(face: Sh): number {
+  const oc = getOc();
+  const p = new oc.GProp_GProps();
+  try {
+    oc.BRepGProp.SurfaceProperties(face.wrapped, p, false, false);
+    return Math.abs(p.Mass());
+  } finally {
+    p.delete();
+  }
+}
+
 /** Shells of a sewn result (a lone face becomes a shell of its own). */
 function shellsOf(shape: Sh): Sh[] {
   const oc = getOc();
@@ -587,7 +598,9 @@ export async function importIges(text: string, name: string): Promise<IgesImport
   const coarse = Math.min(0.1, size * 1e-3);
   const read = await readStep(modelToStep(model, name, fine));
   const solids = subShapes(read, 'solid');
-  const loose = subShapes(read, 'face', 'solid');
+  // Faces with no area (slivers some modellers leave where blends meet) bound
+  // nothing: kept, they would come in as surfaces or specks of solid of their own.
+  const loose = subShapes(read, 'face', 'solid').filter((f) => faceArea(f) > fine * fine);
   const parts: Sh[] = [...solids];
   let sheets = 0;
   if (loose.length) {
