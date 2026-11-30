@@ -37,7 +37,7 @@ function fakeStore() {
 }
 
 function fakeUser(overrides = {}) {
-  return { username: 'nariman', email: 'nariman@example.com', ...overrides };
+  return { username: 'nariman', email: 'nariman@example.com', email_confirmed: true, ...overrides };
 }
 
 function fakeEvent(overrides = {}) {
@@ -321,6 +321,16 @@ describe('createMailReply: sendReply — .ics attendee/UID', () => {
     expect(attendeeLines[0].toLowerCase()).not.toContain('nariman@example.com');
     expect(attendeeLines[0].toUpperCase()).toContain('PARTSTAT=ACCEPTED');
     expect(ics).toContain('UID:ext-uid-123@google.com');
+  });
+
+  it('answers as the team sender when the invitation did not record an attendee', async () => {
+    const p = fakePuter({ api: false });
+    p.workers.exec.mockResolvedValue(workerOk());
+    const mail = makeMail({ p, user: fakeUser({ senderEmail: 'nariman@puter.email' }) });
+    await mail.sendReply(fakeEvent(), 'accepted');
+    const body = JSON.parse(p.workers.exec.mock.calls[0][1].body);
+    expect(body.attendee.email).toBe('nariman@puter.email');
+    expect(attendeeLinesOf(body.ics)[0]).toContain('mailto:nariman@puter.email');
   });
 
   it('falls back to the current account email, then <username>@puter.email, when there is no invite.attendee', async () => {

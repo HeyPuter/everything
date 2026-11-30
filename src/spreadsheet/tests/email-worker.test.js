@@ -51,6 +51,7 @@ describe('email worker: where replies go', () => {
   it('uses the account email only once it is confirmed', async () => {
     expect(await replyToFor({ email: 'demo@example.com', email_confirmed: true })).toBe('demo@example.com');
     expect(await replyToFor({ email: 'demo@example.com', email_confirmed: 0 })).toBeUndefined();
+    expect(await replyToFor({ email: 'demo@example.com' })).toBeUndefined();
   });
 });
 

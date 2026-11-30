@@ -505,6 +505,15 @@ describe('email worker: the organizer must be the caller', () => {
     expect(world.sent).toHaveLength(0);
   });
 
+  it('requires confirmation from whoami even when the caller also carries an email', async () => {
+    const world = loadWorker();
+    for (const email_confirmed of [false, undefined]) {
+      const user = { ...CALLER, puter: { auth: { getUser: async () => ({ ...ACCOUNT, email_confirmed }) } } };
+      expect((await post(world, payload(), { user })).status).toBe(403);
+    }
+    expect(world.sent).toHaveLength(0);
+  });
+
   it('does not vouch for an account email the platform marks unconfirmed', async () => {
     const world = loadWorker();
     const unconfirmed = {
@@ -565,6 +574,14 @@ describe('email worker: the organizer must be the caller', () => {
     );
     expect(res.status).toBe(200);
     expect(world.sent).toHaveLength(1);
+    expect(world.sent[0].replyTo).toBe('host@puter.email');
+  });
+
+  it('builds the mailbox from whoami when the caller wrapper has a stale username', async () => {
+    const world = loadWorker();
+    const user = { ...world.caller, username: 'stale' };
+    const res = await post(world, withOrganizer('host@puter.email'), { user });
+    expect(res.status).toBe(200);
     expect(world.sent[0].replyTo).toBe('host@puter.email');
   });
 
@@ -977,6 +994,7 @@ describe('email worker: the attachment is read before it is attached', () => {
     // Native RSVP buttons reply to ORGANIZER; a mail client shows it as the
     // sender of the invitation.
     const forged = (org) => `BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n${org}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+    await refused('/invites', payload({ ics: forged('ORGANIZER:urn:uuid:1234'), event: { ...payload().event, organizerEmail: 'urn:uuid:1234' } }));
     await refused('/invites', payload({ ics: forged('ORGANIZER:mailto:ceo@victim.example') }));
     await refused('/invites', payload({ ics: forged('ORGANIZER;CN="Host":MAILTO:ceo@victim.example') }));
     // A quoted parameter cannot hide the real value.
@@ -1117,7 +1135,7 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
     const world = loadWorker();
     const res = await postReply(
       world,
-      replyPayload({ attendee: { email: 'someoneelse@example.com', name: 'Nope' } }),
+      replyPayload({ attendee: { email: 'someoneelse@example.com', name: 'Nope' }, ics: replyIcs({ attendeeEmail: 'someoneelse@example.com' }) }),
       asUser('host@example.com'),
     );
     expect(res.status).toBe(403);
@@ -1149,6 +1167,15 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
     );
     expect(res.status).toBe(200);
     expect((await res.json()).sent).toBe(1);
+  });
+
+  it('checks the reply attachment against the authenticated attendee', async () => {
+    const world = loadWorker();
+    for (const ics of [replyIcs({ attendeeEmail: 'guest@example.com' }), replyIcs().replace(/^ATTENDEE[^\r\n]*/m, '')]) {
+      const res = await postReply(world, replyPayload({ ics }));
+      expect(await res.json()).toEqual({ error: 'invalid_ics', reason: 'attendee' });
+    }
+    expect(world.sent).toHaveLength(0);
   });
 
   it('refuses an .ics whose METHOD is not REPLY', async () => {

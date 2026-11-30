@@ -92,6 +92,7 @@ describe('email worker', () => {
     expect(team.text).toContain('From: Alex <alex@puter.email>');
 
     // An unconfirmed email names nobody.
+    expect((await send({ email: ACCOUNT.email })).replyTo).toBeUndefined();
     const unconfirmed = await send({ ...ACCOUNT, email_confirmed: 0 });
     expect(unconfirmed.replyTo).toBeUndefined();
     expect(unconfirmed.text).not.toContain('alex@example.com');

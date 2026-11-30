@@ -1360,6 +1360,56 @@ describe('invites: an invitation names its host', () => {
     expect(cancelIcs).not.toContain(HOST.email);
   });
 
+  it('resolves the sender after the editor stamps an event using a newly granted account email', async () => {
+    const granted = { ...HOST, senderEmail: 'host@puter.email', email_confirmed: false };
+    const world = makeWorld({ user: NOBODY, requestUser: async () => granted, workerAccount: granted });
+    await world.store.load();
+    await world.rsvp.start();
+    const event = await hostEvent(world.store);
+    await settle(world.rsvp);
+    await world.invites.start();
+    expect((await world.invites.send(event, { prompt: false })).sent).toBe(1);
+    const ics = Buffer.from(world.mail[0].attachments[0].content, 'base64').toString();
+    expect(ics).toContain('ORGANIZER;CN="Nariman":mailto:host@puter.email');
+  });
+
+  it('keeps a previously mailed organizer for updates and cancellations from a legacy log', async () => {
+    const seat = { ...HOST, senderEmail: 'host@puter.email' };
+    const world = makeWorld({ user: seat, workerAccount: seat });
+    await world.store.load();
+    await world.rsvp.start();
+    const event = await hostEvent(world.store);
+    await settle(world.rsvp);
+    await world.kv.set(`cal:invite:${event.id}`, { 'ada@example.com': { at: 1, v: 'aaaa1111' } });
+    await world.invites.start();
+
+    expect((await world.invites.send(event)).sent).toBe(1);
+    const cancel = world.invites.cancellationFor(event);
+    await world.store.deleteEvent(event.id);
+    await world.invites.sendCancellation(cancel);
+    const messages = world.mail.filter((m) => m.to === 'ada@example.com');
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      const ics = Buffer.from(message.attachments[0].content, 'base64').toString('utf8');
+      expect(ics).toContain(`ORGANIZER;CN="Nariman":mailto:${HOST.email}`);
+    }
+  });
+
+  it("moves a legacy log's unconfirmed organizer to the sender", async () => {
+    const seat = { ...HOST, senderEmail: 'host@puter.email', email_confirmed: false };
+    const world = makeWorld({ user: seat, workerAccount: seat });
+    await world.store.load();
+    await world.rsvp.start();
+    const event = await hostEvent(world.store);
+    await settle(world.rsvp);
+    await world.kv.set(`cal:invite:${event.id}`, { 'ada@example.com': { at: 1, v: 'aaaa1111' } });
+    await world.invites.start();
+
+    expect((await world.invites.send(event)).sent).toBe(1);
+    const ics = Buffer.from(world.mail.find((m) => m.to === 'ada@example.com').attachments[0].content, 'base64').toString('utf8');
+    expect(ics).toContain('ORGANIZER;CN="Nariman":mailto:host@puter.email');
+  });
+
   it('picks up senderEmail with the email grant a press asks for', async () => {
     // Both ride the email grant: boot saw neither, the fresh read after the prompt sees both.
     const seat = { uuid: HOST.uuid, username: 'host', email_confirmed: 0 };

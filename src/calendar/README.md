@@ -236,8 +236,8 @@ buttons answer. A team account's email is its team's claim rather than an
 address it proved, so Puter's `senderEmail` for it is its own
 `<username>@puter.email`, and invitations and booking confirmations name that
 instead; the event keeps the account email, and the host's own booking notices
-still go there. Puter withholds both addresses until the user allows the app to
-read their email, so a send that doesn't know it asks — on a press of **Email
+go to that email once confirmed, else to the sending address. Puter withholds
+both addresses until the user allows the app to read their email, so a send that doesn't know it asks — on a press of **Email
 invitations**, never from the after-save send, which the editor has just asked
 for — and if there is still no address, nothing is sent and the toast says why.
 

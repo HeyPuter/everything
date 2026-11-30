@@ -130,29 +130,23 @@ export function createMailReply({
   requestUser = getUser,
   requestEmail = requestUserEmail,
 }) {
-  let selfEmail = normalizeEmail(user && user.email);
-  let selfUsername = (user && user.username) || '';
+  let account = user;
 
   async function resolveSelf() {
-    if (!selfEmail || !selfUsername) {
+    if (!account?.email || !account.username) {
       try {
-        const fresh = await requestUser();
-        if (fresh) {
-          selfUsername = selfUsername || fresh.username || '';
-          selfEmail = selfEmail || normalizeEmail(fresh.email);
-        }
+        account = (await requestUser()) || account;
+        if (!account?.email && await requestEmail()) account = (await requestUser()) || account;
       } catch {
-        /* unresolved — the caller decides what an anonymous reply is worth */
+        /* The Puter mailbox can still answer without an email grant. */
       }
     }
-    if (!selfEmail) {
-      try {
-        selfEmail = normalizeEmail(await requestEmail());
-      } catch {
-        /* a refusal here just means no reply can be sent */
-      }
-    }
-    return { email: selfEmail, username: selfUsername };
+    const confirmed = account?.email_confirmed === true || account?.email_confirmed === 1;
+    return {
+      username: account?.username || '',
+      email: confirmed ? normalizeEmail(account.email) : '',
+      sender: normalizeEmail(account?.senderEmail),
+    };
   }
 
   function available() {
@@ -256,7 +250,8 @@ export function createMailReply({
     const inviteAttendee = event.invite && typeof event.invite.attendee === 'string'
       ? normalizeEmail(event.invite.attendee)
       : '';
-    const attendeeEmail = inviteAttendee || self.email || `${self.username}@puter.email`;
+    const mailbox = `${self.username.toLowerCase()}@puter.email`;
+    const attendeeEmail = inviteAttendee || self.sender || self.email || mailbox;
 
     const title = event.title || '(No title)';
     const when = describeWhen(event, { hour12: store.getSettings().hour12 !== false });

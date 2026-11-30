@@ -100,8 +100,7 @@ function replyToOf(who) {
   if (!who || typeof who !== 'object') return '';
   const sender = lowerEmail(who.senderEmail);
   if (sender) return sender;
-  const unconfirmed = who.email_confirmed === false || who.email_confirmed === 0;
-  return unconfirmed ? '' : lowerEmail(who.email);
+  return who.email_confirmed === true || who.email_confirmed === 1 ? lowerEmail(who.email) : '';
 }
 
 function kvOf(ctx) {
