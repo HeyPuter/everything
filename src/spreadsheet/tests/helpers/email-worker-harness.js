@@ -24,7 +24,7 @@ export function makeKv() {
 }
 
 /** A worker with fake mailers on the owner and the caller; `outcome(message)` may return { failed, suppressed } or throw. */
-export function loadEmailWorker({ outcome = null, caller = { uuid: 'u-1', username: 'demo', email: 'demo@example.com' } } = {}) {
+export function loadEmailWorker({ outcome = null, caller = { uuid: 'u-1', username: 'demo', email: 'demo@example.com', email_confirmed: true } } = {}) {
   const kv = makeKv();
   const sent = [];
   const mailer = (via) => vi.fn(async (message) => {

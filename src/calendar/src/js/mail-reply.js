@@ -24,7 +24,7 @@
  * dialog, and `sendReply` is reached solely through its "Send" button.
  */
 import { toICS } from './ics.js';
-import { EMAIL_WORKER_URL, ACCOUNT_NOT_VERIFIED, digest, describeWhen } from './invites.js';
+import { EMAIL_WORKER_URL, ACCOUNT_NOT_VERIFIED, EMAIL_UNCONFIRMED, digest, describeWhen } from './invites.js';
 import { getUser, requestUserEmail } from './auth.js';
 import { isBlocked } from './offline.js';
 import { toast as defaultToast } from './toast.js';
@@ -94,6 +94,7 @@ function replyFailureMessage(status, data) {
   if (status === 401 || code === 'sign_in_required') return 'Sign in to Puter again to send your reply.';
   if (status === 429 || code === 'daily_limit') return "You've reached today's email limit. Try again tomorrow.";
   if (code === 'account_not_verified') return ACCOUNT_NOT_VERIFIED;
+  if (data && data.detail === 'email_unconfirmed') return EMAIL_UNCONFIRMED;
   if (status === 403 || code === 'attendee_mismatch') {
     return 'Sign in to Puter again — this reply would not be sent from your account.';
   }
@@ -129,29 +130,23 @@ export function createMailReply({
   requestUser = getUser,
   requestEmail = requestUserEmail,
 }) {
-  let selfEmail = normalizeEmail(user && user.email);
-  let selfUsername = (user && user.username) || '';
+  let account = user;
 
   async function resolveSelf() {
-    if (!selfEmail || !selfUsername) {
+    if (!account?.email || !account.username) {
       try {
-        const fresh = await requestUser();
-        if (fresh) {
-          selfUsername = selfUsername || fresh.username || '';
-          selfEmail = selfEmail || normalizeEmail(fresh.email);
-        }
+        account = (await requestUser()) || account;
+        if (!account?.email && await requestEmail()) account = (await requestUser()) || account;
       } catch {
-        /* unresolved — the caller decides what an anonymous reply is worth */
+        /* The Puter mailbox can still answer without an email grant. */
       }
     }
-    if (!selfEmail) {
-      try {
-        selfEmail = normalizeEmail(await requestEmail());
-      } catch {
-        /* a refusal here just means no reply can be sent */
-      }
-    }
-    return { email: selfEmail, username: selfUsername };
+    const confirmed = account?.email_confirmed === true || account?.email_confirmed === 1;
+    return {
+      username: account?.username || '',
+      email: confirmed ? normalizeEmail(account.email) : '',
+      sender: normalizeEmail(account?.senderEmail),
+    };
   }
 
   function available() {
@@ -255,7 +250,8 @@ export function createMailReply({
     const inviteAttendee = event.invite && typeof event.invite.attendee === 'string'
       ? normalizeEmail(event.invite.attendee)
       : '';
-    const attendeeEmail = inviteAttendee || self.email || `${self.username}@puter.email`;
+    const mailbox = `${self.username.toLowerCase()}@puter.email`;
+    const attendeeEmail = inviteAttendee || self.sender || self.email || mailbox;
 
     const title = event.title || '(No title)';
     const when = describeWhen(event, { hour12: store.getSettings().hour12 !== false });

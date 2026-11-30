@@ -140,7 +140,9 @@ jobs:
           if [ "${{ matrix.app }}" = whiteboard ]; then
             node --test --test-shard="$SHARD" tests/*.test.js
           elif [ "$MODE" = affected ]; then
-            npx vitest run --changed "$BASE" --passWithNoTests --shard="$SHARD"
+            # --changed traces every test file's imports in one process; for
+            # spreadsheet's ~3,500 files that peaks just over Node's default heap.
+            NODE_OPTIONS=--max-old-space-size=8192 npx vitest run --changed "$BASE" --passWithNoTests --shard="$SHARD"
           else
             npx vitest run --passWithNoTests --shard="$SHARD"
           fi

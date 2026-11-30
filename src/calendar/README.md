@@ -232,17 +232,25 @@ Every invitation names its host. The .ics `ORGANIZER` is the signed-in
 account's email — what the guest's calendar shows as the organizer (Google
 Calendar files an event without one under
 `unknownorganizer@calendar.google.com`) and where their mail client's own RSVP
-buttons answer. Puter withholds that address until the user allows the app to
-read it, so a send that doesn't know it asks — on a press of **Email
+buttons answer. A team account's email is its team's claim rather than an
+address it proved, so Puter's `senderEmail` for it is its own
+`<username>@puter.email`, and invitations and booking confirmations name that
+instead; the event keeps the account email, and the host's own booking notices
+go to that email once confirmed, else to the sending address. Puter withholds
+both addresses until the user allows the app to read their email, so a send that doesn't know it asks — on a press of **Email
 invitations**, never from the after-save send, which the editor has just asked
 for — and if there is still no address, nothing is sent and the toast says why.
 
 The email worker takes none of that on trust. It reads the sender's identity
 from their Puter session, never from the request: the mail's Reply-To is always
 the sender's own `<username>@puter.email`, and an organizer that is neither
-that mailbox nor the account's confirmed email is refused (`organizer_mismatch`)
-— including when Puter shares no account email to compare against. A session
-the worker cannot pin to a username sends nothing.
+that mailbox, the session's `senderEmail`, nor the account's confirmed email is
+refused (`organizer_mismatch`)
+— including when Puter shares no account email to compare against. Older
+accounts that were never asked to confirm their email hit this with their own
+address; the refusal then carries `detail: 'email_unconfirmed'` and the app asks
+them to confirm it at puter.com. A session the worker cannot pin to a username
+sends nothing.
 
 **Cancelling.** Deleting an event whose guests were emailed asks one more
 question — **Send cancellation emails?** — because to those guests the event is

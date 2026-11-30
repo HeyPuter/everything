@@ -74,6 +74,10 @@ export const NO_HOST_EMAIL =
 export const ACCOUNT_NOT_VERIFIED =
   'Sending email needs a Puter account with a confirmed email address. Create one or confirm yours, then send again.';
 
+/** The worker's answer when the host's address is their own, still-unconfirmed account email. */
+export const EMAIL_UNCONFIRMED =
+  'Your Puter account email is not confirmed, so mail cannot be sent from it. Confirm it at puter.com, then send again.';
+
 /** A stored or reported address, or '' for anything that isn't one. */
 function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -261,7 +265,7 @@ export function createInvites({
   // worker, and the platform takes 5–30s to bring one up.
   readyTimeoutMs = 120_000,
 }) {
-  // eventId -> { [email]: { at, v } }
+  // eventId -> { [email]: { at, v, organizerEmail? } }
   const sent = new Map();
   // Who "I" am, for events that carry no organizer of their own: one saved
   // before organizers were stamped, or while my address was unknown (Puter
@@ -269,6 +273,38 @@ export function createInvites({
   // refusal rather than lose the edit). Boot's user object has the first word;
   // hostEmail() the last.
   let selfEmail = normalizeEmail(user && user.email);
+  // The address Puter says mail sent for me should use (whoami's senderEmail).
+  // A team account's is its own <username>@puter.email: its email is the team's
+  // claim, which the email worker won't name as an organizer. Events keep
+  // selfEmail as their organizer; only outgoing mail is rewritten.
+  let sender = normalizeEmail(user && user.senderEmail);
+  let selfUnconfirmed = isUnconfirmed(user);
+
+  function isUnconfirmed(account) {
+    return Boolean(account) && (account.email_confirmed === false || account.email_confirmed === 0);
+  }
+
+  /** The organizer mail names: the one guests were already sent, else mine as `sender`. */
+  function organizerForMail(ev) {
+    const address = normalizeEmail(ev.organizer?.email) || selfEmail;
+    const mine = !address || address === selfEmail;
+    const previous = Object.values(sent.get(ev.id) || {})[0];
+    if (previous?.organizerEmail) return previous.organizerEmail;
+    // A log from before senderEmail mailed the event's own address, which an
+    // unconfirmed email can no longer send as.
+    if (previous && !(mine && selfUnconfirmed)) return address;
+    return sender && mine ? sender : address;
+  }
+
+  function sentEvent(ev, address) {
+    const organizer = address ? { ...ev.organizer, email: address } : ev.organizer;
+    if (!address || !selfEmail || address === selfEmail) return { ...ev, organizer };
+    const seen = new Set();
+    const guests = (ev.guests || [])
+      .map((g) => (normalizeEmail(g.email) === selfEmail ? { ...g, email: address } : g))
+      .filter((g) => !seen.has(normalizeEmail(g.email)) && seen.add(normalizeEmail(g.email)));
+    return { ...ev, organizer, guests };
+  }
 
   /**
    * My address, resolving it if boot did not know it. A grant that landed since
@@ -283,10 +319,11 @@ export function createInvites({
     let email = '';
     try {
       if (prompt) email = normalizeEmail(await requestEmail());
-      else {
-        const fresh = await requestUser();
-        email = normalizeEmail(fresh && fresh.email);
-      }
+      // senderEmail rides the same grant, so a fresh read also follows a prompt.
+      const fresh = !prompt || email ? await requestUser() : null;
+      if (!prompt) email = normalizeEmail(fresh && fresh.email);
+      if (fresh && fresh.senderEmail) sender = normalizeEmail(fresh.senderEmail);
+      if (fresh) selfUnconfirmed = isUnconfirmed(fresh);
     } catch {
       /* unresolved — the caller decides what an anonymous send is worth */
     }
@@ -443,7 +480,9 @@ export function createInvites({
     // Resolve it before the plan is read (its digests include the address), or
     // refuse: an anonymous invitation files under an unknown organizer in the
     // guest's calendar and gives their RSVP buttons nobody to answer.
-    if (!ev.organizer && !(await hostEmail({ prompt }))) throw new Error(NO_HOST_EMAIL);
+    if (!selfEmail && !sender) await hostEmail({ prompt });
+    const organizerEmail = organizerForMail(ev);
+    if (!organizerEmail) throw new Error(NO_HOST_EMAIL);
     const plan = planFor(item);
 
     const wanted = emails ? new Set(emails) : null;
@@ -466,9 +505,7 @@ export function createInvites({
     // an earlier email installed.
     let ics = '';
     try {
-      const icsEvent =
-        ev.organizer || !selfEmail ? ev : { ...ev, organizer: { email: selfEmail } };
-      ics = toICS([icsEvent], {
+      ics = toICS([sentEvent(ev, organizerEmail)], {
         method: 'REQUEST',
         tzid: localTz(),
         sequence: Math.max(0, (ev.updatedAt || 0) - 1577836800000) / 1000,
@@ -501,7 +538,7 @@ export function createInvites({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          event: { id: ev.id, ...details },
+          event: { id: ev.id, ...details, organizerEmail },
           recipients: batch.recipients,
           kind: batch.kind,
           note,
@@ -532,7 +569,7 @@ export function createInvites({
         if (result.status !== 'sent' && result.status !== 'skipped') continue;
         const recipient = batch.recipients.find((r) => r.email === result.email);
         if (!recipient) continue;
-        log[result.email] = { at: result.at || Date.now(), v: recipient.version };
+        log[result.email] = { at: result.at || Date.now(), v: recipient.version, organizerEmail };
       }
     }
     // Record what DID go out even when a later batch failed, or a retry after
@@ -666,7 +703,8 @@ export function createInvites({
     // is picked up; nothing is asked for and nothing refused — this is the
     // guests' one chance to hear the event is off.
     const details = { ...snapshot.details };
-    if (!details.organizerEmail) details.organizerEmail = await hostEmail();
+    if (!selfEmail && !sender) await hostEmail();
+    details.organizerEmail = organizerForMail(snapshot.event) || details.organizerEmail;
 
     // METHOD:CANCEL + STATUS:CANCELLED is the iTIP retraction of the METHOD:
     // REQUEST the invitation carried: same UID, and a SEQUENCE above every one
@@ -674,9 +712,7 @@ export function createInvites({
     // precedes this deletion; +1 clears even a delete in the same second.
     let ics = '';
     try {
-      const ev = snapshot.event;
-      const icsEvent = ev.organizer || !selfEmail ? ev : { ...ev, organizer: { email: selfEmail } };
-      ics = toICS([icsEvent], {
+      ics = toICS([sentEvent(snapshot.event, details.organizerEmail)], {
         method: 'CANCEL',
         // Withdrawing attendees must not declare the event itself cancelled
         // (RFC 5546 §3.2.5); ATTENDEE names only those being removed.
@@ -785,6 +821,7 @@ export function createInvites({
       return 'Sign in to Puter again to send the cancellation.';
     }
     if (code === 'account_not_verified') return ACCOUNT_NOT_VERIFIED;
+    if (data && data.detail === 'email_unconfirmed') return EMAIL_UNCONFIRMED;
     if (status === 429 || code === 'daily_limit') {
       return "You've reached today's email limit. Try again tomorrow.";
     }
@@ -873,6 +910,7 @@ export function createInvites({
     }
     if (status === 404) return 'The invitation service is unavailable right now.';
     if (code === 'account_not_verified') return ACCOUNT_NOT_VERIFIED;
+    if (data && data.detail === 'email_unconfirmed') return EMAIL_UNCONFIRMED;
     // The worker binds the mail's organizer to the signed-in account; a
     // mismatch means the session and this window disagree about who that is.
     if (status === 403 || code === 'organizer_mismatch') {

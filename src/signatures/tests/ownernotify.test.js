@@ -212,7 +212,7 @@ describe('email worker owner updates', () => {
 
   const caller = {
     uuid: 'u-1',
-    puter: { authToken: 'caller-token', auth: { getUser: async () => ({ uuid: 'u-1', email: 'owner@example.com' }) } },
+    puter: { authToken: 'caller-token', auth: { getUser: async () => ({ uuid: 'u-1', email: 'owner@example.com', email_confirmed: true }) } },
   };
 
   const body = (over = {}) => ({
@@ -243,6 +243,21 @@ describe('email worker owner updates', () => {
       user: caller,
     });
     expect(sent[0].to).toBe('owner@example.com');
+  });
+
+  it("sends a team account's notice to its confirmed email, else its puter.email", async () => {
+    const seat = (who) => ({ ...caller, puter: { ...caller.puter, auth: { getUser: async () => ({ uuid: caller.uuid, ...who }) } } });
+    const team = { senderEmail: 'alex@puter.email', email: 'owner@example.com' };
+    await worker.call('POST', '/send', { json: body(), user: seat({ ...team, email_confirmed: true }) });
+    await worker.call('POST', '/send', { json: body(), user: seat({ ...team, email_confirmed: false }) });
+    expect(sent.map((m) => m.to)).toEqual(['owner@example.com', 'alex@puter.email']);
+  });
+
+  it('refuses owner mail when the session withholds its address', async () => {
+    const user = { ...caller, puter: { ...caller.puter, auth: { getUser: async () => ({ uuid: caller.uuid }) } } };
+    const res = await worker.call('POST', '/send', { json: body(), user });
+    expect(res.status).toBe(403);
+    expect(sent).toHaveLength(0);
   });
 
   it('refuses an owner update with no events', async () => {

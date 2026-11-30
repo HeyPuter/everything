@@ -19,12 +19,12 @@ const DAY = 86_400_000;
 // availability computation in this file.
 const NOW = Date.UTC(2027, 0, 4, 0, 0, 0);
 
-async function loadWorker({ email, authToken } = {}) {
+async function loadWorker({ email, authToken, account = { email: 'host@example.com', email_confirmed: true } } = {}) {
   const source = RAW.replace('__RSVP_ADMIN_SECRET_HASH__', await sha256Hex(SECRET))
     .replace('__RSVP_WORKER_VERSION__', 'test')
     .replace('__RSVP_PAGE_URL__', PAGE_URL);
   const kv = makeKv();
-  const me = { puter: { kv, ...(email ? { email } : {}), ...(authToken ? { authToken } : {}) } };
+  const me = { puter: { kv, auth: { getUser: async () => account }, ...(email ? { email } : {}), ...(authToken ? { authToken } : {}) } };
   return instantiateWorker(source, { kv, me });
 }
 
@@ -1372,6 +1372,47 @@ describe('booking worker: emails (best-effort)', () => {
     }
     expect(guestMail.html).toContain('You&rsquo;re scheduled');
     expect(hostMail.html).toContain('<h1 style="margin:0;color:#111827;font-size:20px;line-height:1.3">New booking</h1>');
+  });
+
+  it("names a team account's puter.email to guests from the owner session, ignoring synced addresses", async () => {
+    const send = vi.fn(async () => ({}));
+    const account = { senderEmail: 'host@puter.email', email: 'host@example.com', email_confirmed: true };
+    const worker = await loadWorker({ email: { sendTransactional: send }, account });
+    await syncBooking(worker, { organizerEmail: 'claim@example.com', notifyEmail: 'other@example.com' });
+    const res = await book(worker, 'abcd1234', { start: Date.UTC(2027, 0, 4, 9) });
+    expect((await res.json()).emailed).toEqual({ guest: true, host: true });
+    const guestMail = send.mock.calls.find(([m]) => m.to === 'ada@example.com')[0];
+    expect(guestMail.replyTo).toBe('host@puter.email');
+    const ics = Buffer.from(guestMail.attachments[0].content, 'base64').toString('utf8');
+    expect(ics).toContain('ORGANIZER;CN="Nariman":mailto:host@puter.email');
+    expect(ics).not.toContain('claim@example.com');
+    // The host's own notice goes to their confirmed email.
+    expect(send.mock.calls.find(([m]) => m.to === 'host@example.com')[0].subject).toContain('New booking');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends a team account's notices to its puter.email while its email is unconfirmed", async () => {
+    const send = vi.fn(async () => ({}));
+    const account = { senderEmail: 'host@puter.email', email: 'host@example.com', email_confirmed: false };
+    const worker = await loadWorker({ email: { sendTransactional: send }, account });
+    await syncBooking(worker);
+    await book(worker, 'abcd1234', { start: Date.UTC(2027, 0, 4, 9) });
+    expect(send.mock.calls.find(([m]) => m.to === 'host@puter.email')[0].subject).toContain('New booking');
+    expect(send.mock.calls.some(([m]) => m.to === 'host@example.com')).toBe(false);
+  });
+
+  it('keeps bookings working when a legacy config names an address the session withholds', async () => {
+    const send = vi.fn(async () => ({}));
+    const worker = await loadWorker({ email: { sendTransactional: send }, account: {} });
+    await syncBooking(worker);
+    const cfg = worker.kv.map.get('bookw:cfg');
+    delete cfg.addressedMail;
+    cfg.organizerEmail = 'legacy@example.com';
+    const res = await book(worker, 'abcd1234', { start: Date.UTC(2027, 0, 4, 9) });
+    expect((await res.json()).emailed).toEqual({ guest: true, host: false });
+    const [message] = send.mock.calls[0];
+    expect(message.replyTo).toBeUndefined();
+    expect(Buffer.from(message.attachments[0].content, 'base64').toString()).toContain('METHOD:PUBLISH');
   });
 
   it('a failing mailer never fails the booking', async () => {

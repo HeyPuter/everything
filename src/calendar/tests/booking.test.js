@@ -1780,3 +1780,30 @@ describe("booking: the host's public name", () => {
     expect(world.store.getSettings().bookingName).toBe('');
   });
 });
+
+describe("booking: a team account's sending address", () => {
+  const cfgOf = (world) => workerOf(world).kv.map.get('bookw:cfg');
+
+  it('enables addressed mail while its own events keep the account email', async () => {
+    const world = makeWorld({ user: { ...HOST, senderEmail: 'nariman@puter.email' } });
+    await world.store.load();
+    await world.booking.start();
+    const page = await world.booking.savePage({ title: 'Office hours', durationMin: 60, minNoticeMin: 0 });
+    await settle(world.booking);
+    expect(cfgOf(world).addressedMail).toBe(true);
+
+    const out = await guestBook(world, page.id, await firstSlot(world, page.id));
+    await world.booking.refresh();
+    await settle(world.booking);
+    expect(world.store.getEvent(out.booking.id).organizer).toEqual({ email: HOST.email });
+  });
+
+  it('enables addressed mail for a confirmed account', async () => {
+    const world = makeWorld({ user: { ...HOST, senderEmail: HOST.email } });
+    await world.store.load();
+    await world.booking.start();
+    await world.booking.savePage({ title: 'Office hours', durationMin: 60 });
+    await settle(world.booking);
+    expect(cfgOf(world).addressedMail).toBe(true);
+  });
+});

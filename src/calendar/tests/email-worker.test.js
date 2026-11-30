@@ -505,6 +505,15 @@ describe('email worker: the organizer must be the caller', () => {
     expect(world.sent).toHaveLength(0);
   });
 
+  it('requires confirmation from whoami even when the caller also carries an email', async () => {
+    const world = loadWorker();
+    for (const email_confirmed of [false, undefined]) {
+      const user = { ...CALLER, puter: { auth: { getUser: async () => ({ ...ACCOUNT, email_confirmed }) } } };
+      expect((await post(world, payload(), { user })).status).toBe(403);
+    }
+    expect(world.sent).toHaveLength(0);
+  });
+
   it('does not vouch for an account email the platform marks unconfirmed', async () => {
     const world = loadWorker();
     const unconfirmed = {
@@ -517,7 +526,43 @@ describe('email worker: the organizer must be the caller', () => {
     };
     const res = await post(world, withOrganizer('ceo@bank.example'), { user: unconfirmed });
     expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'organizer_mismatch', detail: 'email_unconfirmed' });
     expect(world.sent).toHaveLength(0);
+  });
+
+  it('says email_unconfirmed only for the caller\'s own unconfirmed address', async () => {
+    // An older account: never asked to confirm, so it may send, but not as its email.
+    const older = {
+      uuid: CALLER.uuid,
+      username: CALLER.username,
+      puter: {
+        ...CALLER.puter,
+        auth: { getUser: async () => ({ ...ACCOUNT, requires_email_confirmation: 0, email_confirmed: 0 }) },
+      },
+    };
+    const own = await post(loadWorker(), payload(), { user: older });
+    expect(own.status).toBe(403);
+    expect(await own.json()).toEqual({ error: 'organizer_mismatch', detail: 'email_unconfirmed' });
+
+    const other = await post(loadWorker(), withOrganizer('someone@else.example'), { user: older });
+    expect(other.status).toBe(403);
+    expect(await other.json()).toEqual({ error: 'organizer_mismatch' });
+  });
+
+  it("sends as the session's senderEmail, a team account's own address", async () => {
+    const seat = (senderEmail) => ({
+      uuid: CALLER.uuid,
+      puter: {
+        ...CALLER.puter,
+        auth: { getUser: async () => ({ ...ACCOUNT, email_confirmed: 0, senderEmail }) },
+      },
+    });
+    // Taken from whoami, not built from the username: another Puter mail domain still counts.
+    const ok = await post(loadWorker(), withOrganizer('host@puterstaging.email'), { user: seat('host@puterstaging.email') });
+    expect(ok.status).toBe(200);
+    // The body cannot claim one the session does not.
+    const forged = await post(loadWorker(), withOrganizer('other@puterstaging.email'), { user: seat('host@puterstaging.email') });
+    expect(forged.status).toBe(403);
   });
 
   it("sets Reply-To to the caller's <username>@puter.email, whatever the request says", async () => {
@@ -529,6 +574,14 @@ describe('email worker: the organizer must be the caller', () => {
     );
     expect(res.status).toBe(200);
     expect(world.sent).toHaveLength(1);
+    expect(world.sent[0].replyTo).toBe('host@puter.email');
+  });
+
+  it('builds the mailbox from whoami when the caller wrapper has a stale username', async () => {
+    const world = loadWorker();
+    const user = { ...world.caller, username: 'stale' };
+    const res = await post(world, withOrganizer('host@puter.email'), { user });
+    expect(res.status).toBe(200);
     expect(world.sent[0].replyTo).toBe('host@puter.email');
   });
 
@@ -941,6 +994,7 @@ describe('email worker: the attachment is read before it is attached', () => {
     // Native RSVP buttons reply to ORGANIZER; a mail client shows it as the
     // sender of the invitation.
     const forged = (org) => `BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n${org}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+    await refused('/invites', payload({ ics: forged('ORGANIZER:urn:uuid:1234'), event: { ...payload().event, organizerEmail: 'urn:uuid:1234' } }));
     await refused('/invites', payload({ ics: forged('ORGANIZER:mailto:ceo@victim.example') }));
     await refused('/invites', payload({ ics: forged('ORGANIZER;CN="Host":MAILTO:ceo@victim.example') }));
     // A quoted parameter cannot hide the real value.
@@ -1054,10 +1108,10 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
   const postReply = (world, body = replyPayload(), user = world.caller) =>
     world.worker.call('POST', '/replies', { json: body, user });
 
-  it('reports version 13 from /health', async () => {
+  it('reports version 14 from /health', async () => {
     const world = loadWorker();
     const res = await world.worker.call('GET', '/health');
-    expect((await res.json())).toMatchObject({ ok: true, version: '13' });
+    expect((await res.json())).toMatchObject({ ok: true, version: '14' });
   });
 
   it('composes and sends a reply to the organizer, with no links anywhere', async () => {
@@ -1081,7 +1135,7 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
     const world = loadWorker();
     const res = await postReply(
       world,
-      replyPayload({ attendee: { email: 'someoneelse@example.com', name: 'Nope' } }),
+      replyPayload({ attendee: { email: 'someoneelse@example.com', name: 'Nope' }, ics: replyIcs({ attendeeEmail: 'someoneelse@example.com' }) }),
       asUser('host@example.com'),
     );
     expect(res.status).toBe(403);
@@ -1113,6 +1167,15 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
     );
     expect(res.status).toBe(200);
     expect((await res.json()).sent).toBe(1);
+  });
+
+  it('checks the reply attachment against the authenticated attendee', async () => {
+    const world = loadWorker();
+    for (const ics of [replyIcs({ attendeeEmail: 'guest@example.com' }), replyIcs().replace(/^ATTENDEE[^\r\n]*/m, '')]) {
+      const res = await postReply(world, replyPayload({ ics }));
+      expect(await res.json()).toEqual({ error: 'invalid_ics', reason: 'attendee' });
+    }
+    expect(world.sent).toHaveLength(0);
   });
 
   it('refuses an .ics whose METHOD is not REPLY', async () => {

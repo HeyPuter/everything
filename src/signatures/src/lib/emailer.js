@@ -191,7 +191,6 @@ export function createEmailer({
             id: doc.id,
             title: doc.title,
             ownerName: ownerName(doc),
-            ownerEmail: store.user?.email || '',
             pageCount: doc.pageCount,
             // Stated in the mail: a request with a deadline should say so, in
             // the sender's own clock AT the deadline (a clock change between
@@ -292,7 +291,6 @@ export function createEmailer({
             id: doc.id,
             title: doc.title,
             ownerName: ownerName(doc),
-            ownerEmail: email,
             pageCount: doc.pageCount,
           },
           recipients: [{ email, version }],

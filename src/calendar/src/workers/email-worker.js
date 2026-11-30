@@ -84,7 +84,11 @@
 // '13': a session is not enough to send: the account must be a permanent one
 //      whose email is not awaiting confirmation (403 account_not_verified).
 //      A temporary account takes no signup, so anyone could mint one and mail.
-const WORKER_VERSION = '13';
+// '14': the caller's whoami senderEmail (a team account's own puter.email
+//      address) counts as theirs; organizer_mismatch / attendee_mismatch carry
+//      detail 'email_unconfirmed' for the caller's own unconfirmed email. A
+//      REPLY's .ics must name the authorized attendee as its ATTENDEE.
+const WORKER_VERSION = '14';
 
 const SENT_PREFIX = 'mail:sent:';
 const RATE_PREFIX = 'mail:rate:';
@@ -149,8 +153,8 @@ function usernameOf(value) {
 }
 
 /**
- * Who the caller is, in the two addresses a mail may speak for them as —
- * read from their Puter session and NEVER from the request body:
+ * Who the caller is, in the addresses a mail may speak for them as — read
+ * from their Puter session and NEVER from the request body:
  *
  *   mailbox  `<username>@puter.email`, the address Puter itself gives the
  *            account. It is every mail's Reply-To: derived here, so no request
@@ -158,34 +162,47 @@ function usernameOf(value) {
  *   email    the account's own email, when the platform shares it (it is
  *            withheld until the user lets the app read it) and has not marked
  *            it unconfirmed — an address nobody proved they own names nobody.
+ *   sender   whoami's senderEmail: the address Puter says mail for the account
+ *            should use (a team account's is its own puter.email address).
  *
  * Like the id (callerIdOf), the username is usually not sitting on the caller
  * object, so the caller's own Puter is asked. No username means no mailbox,
  * and the routes refuse to send rather than fall back to what the body says.
  */
 async function callerAddressesOf(caller) {
-  if (!caller) return { mailbox: '', email: '' };
+  if (!caller) return { mailbox: '', email: '', sender: '', unconfirmed: '' };
   const p = caller.puter;
-  let username = usernameOf(caller.username) || usernameOf(p && p.username);
-  let email = typeof caller.email === 'string' ? lowerEmail(caller.email) : '';
-  if (!username || !email) {
-    try {
-      const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
-      if (who) {
-        username = username || usernameOf(who.username);
-        const unconfirmed = who.email_confirmed === false || who.email_confirmed === 0;
-        if (!email && !unconfirmed && typeof who.email === 'string') email = lowerEmail(who.email);
-      }
-    } catch {
-      /* an unreachable /whoami names nobody */
+  let username = '';
+  let email = '';
+  // The account email when the platform marks it unconfirmed. Never vouched
+  // for; only lets a refusal say why.
+  let unconfirmed = '';
+  let sender = ''; // only ever on whoami, so it is always asked
+  try {
+    const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
+    if (who) {
+      username = usernameOf(who.username);
+      sender = lowerEmail(who.senderEmail);
+      if (who.email_confirmed === true || who.email_confirmed === 1) email = lowerEmail(who.email);
+      else unconfirmed = lowerEmail(who.email);
     }
+  } catch {
+    /* an unreachable /whoami names nobody */
   }
-  return { mailbox: username ? `${username}@puter.email` : '', email };
+  return { mailbox: username ? `${username}@puter.email` : '', email, sender, unconfirmed };
 }
 
 /** Is `address` one of the caller's own (see callerAddressesOf)? */
 function isCallerAddress(self, address) {
-  return Boolean(address) && (address === self.mailbox || address === self.email);
+  return Boolean(address) && (address === self.mailbox || address === self.email || address === self.sender);
+}
+
+/** 403 for an address that is not the caller's. Older accounts were never asked
+ *  to confirm their email, so their own address lands here too; `detail` tells
+ *  the app to ask for a confirmation rather than a new sign-in. */
+function addressRefusal(error, self, address) {
+  const unconfirmed = Boolean(address) && address === self.unconfirmed;
+  return json(unconfirmed ? { error, detail: 'email_unconfirmed' } : { error }, 403);
 }
 
 /**
@@ -391,10 +408,11 @@ function icsParamText(line) {
   return line;
 }
 
-function icsProblem(ics, { method, organizerEmail, meetingLink }) {
+function icsProblem(ics, { method, organizerEmail, attendeeEmail, meetingLink }) {
   // Unfold continuation lines (RFC 5545 §3.1) first — a folded "UR\r\n L:"
   // is a URL to every client — then read one property per line.
   const lines = ics.replace(/(?:\r\n|\r|\n)[ \t]/g, '').split(/\r\n|\r|\n/);
+  let sawAttendee = false;
   for (const line of lines) {
     const m = /^([A-Za-z0-9-]+)([;:])/.exec(line);
     if (!m) continue;
@@ -410,11 +428,14 @@ function icsProblem(ics, { method, organizerEmail, meetingLink }) {
     } else if (name === 'ORGANIZER') {
       const address = icsValue(line).trim().replace(/^mailto:/i, '').toLowerCase();
       if (!address || address !== organizerEmail) return 'organizer';
+    } else if (name === 'ATTENDEE' && attendeeEmail) {
+      if (icsValue(line).trim().replace(/^mailto:/i, '').toLowerCase() !== attendeeEmail) return 'attendee';
+      sawAttendee = true;
     } else if (ICS_URI_PROPS.has(name) || name.startsWith('X-')) {
       if (!meetingLink || icsValue(line).trim() !== meetingLink) return 'link';
     }
   }
-  return '';
+  return attendeeEmail && !sawAttendee ? 'attendee' : '';
 }
 
 /** The invitation request, normalized — or { error } for a 400. The route
@@ -459,10 +480,7 @@ function readRequest(body, forcedKind = '') {
   if (ics) {
     const problem = icsProblem(ics, {
       method: kind === 'cancel' ? 'CANCEL' : 'REQUEST',
-      // The address as the caller wrote it: the body prints only a
-      // well-formed one, but the file's ORGANIZER has to be the organizer
-      // the caller named, whatever shape that name is in.
-      organizerEmail: typeof ev.organizerEmail === 'string' ? ev.organizerEmail.trim().toLowerCase() : '',
+      organizerEmail: lowerEmail(ev.organizerEmail),
       // The event's link, whatever the message kind: a cancellation's file
       // still describes the event (the body just stops offering to join it).
       meetingLink: meetingUrl(ev.meetingUrl),
@@ -819,10 +837,10 @@ async function deliver(ctx, forcedKind = '') {
   }
   const callerId = await callerIdOf(caller);
   if (!callerId) return json({ error: 'sign_in_required', detail: 'no_identity' }, 401);
-  const self = await callerAddressesOf(caller);
-  if (!self.mailbox) return json({ error: 'sign_in_required', detail: 'no_username' }, 401);
   const problem = await accountProblemOf(caller);
   if (problem) return accountRefusal(problem);
+  const self = await callerAddressesOf(caller);
+  if (!self.mailbox) return json({ error: 'sign_in_required', detail: 'no_username' }, 401);
 
   let body = null;
   try {
@@ -841,7 +859,7 @@ async function deliver(ctx, forcedKind = '') {
   // for is refused, not waved through: "the platform did not say" is exactly
   // the case a forged organizer would arrive in.
   if (req.event.organizerEmail && !isCallerAddress(self, req.event.organizerEmail)) {
-    return json({ error: 'organizer_mismatch' }, 403);
+    return addressRefusal('organizer_mismatch', self, req.event.organizerEmail);
   }
 
   // Event cancellation digests are shared by all recipients, including across
@@ -1009,7 +1027,7 @@ function readReplyRequest(body) {
   if (!ics) return { error: 'ics_required' };
   // A REPLY carries no meeting link or RSVP link of its own — pass '' so ANY
   // URI-valued property (a forged Join link riding along) is refused.
-  const problem = icsProblem(ics, { method: 'REPLY', organizerEmail, meetingLink: '' });
+  const problem = icsProblem(ics, { method: 'REPLY', organizerEmail, attendeeEmail, meetingLink: '' });
   if (problem) return { error: 'invalid_ics', reason: problem };
 
   return {
@@ -1083,10 +1101,10 @@ async function deliverReply(ctx) {
   }
   const callerId = await callerIdOf(caller);
   if (!callerId) return json({ error: 'sign_in_required', detail: 'no_identity' }, 401);
-  const self = await callerAddressesOf(caller);
-  if (!self.mailbox) return json({ error: 'sign_in_required', detail: 'no_username' }, 401);
   const problem = await accountProblemOf(caller);
   if (problem) return accountRefusal(problem);
+  const self = await callerAddressesOf(caller);
+  if (!self.mailbox) return json({ error: 'sign_in_required', detail: 'no_username' }, 401);
 
   let body = null;
   try {
@@ -1100,7 +1118,7 @@ async function deliverReply(ctx) {
   }
 
   if (!isCallerAddress(self, req.attendee.email)) {
-    return json({ error: 'attendee_mismatch' }, 403);
+    return addressRefusal('attendee_mismatch', self, req.attendee.email);
   }
 
   const kv = kvOf(ctx);

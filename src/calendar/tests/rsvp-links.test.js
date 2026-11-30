@@ -263,6 +263,36 @@ describe('rsvp-links: guest answers round-trip', () => {
     expect(worker.instance.kv.map.has(`rsvpw:evt:${ev.id}`)).toBe(false);
   });
 
+  it('uses the team sender on guest pages and excludes both host addresses from invitations', async () => {
+    const senderEmail = 'host@puter.email';
+    const team = makeWorld({ user: { ...HOST, senderEmail } });
+    await team.store.load();
+    await team.rsvp.start();
+    const ev = await hostEvent(team.store, { guests: [
+      { email: HOST.email }, { email: senderEmail }, { email: 'ada@example.com' },
+    ] });
+    await settle(team.rsvp);
+    const links = team.rsvp.linksFor(ev.id);
+    expect(Object.keys(links)).toEqual(['ada@example.com']);
+    const worker = team.fakePuter.workersByUrl.get(new URL(links['ada@example.com']).origin);
+    expect(worker.instance.kv.map.get(`rsvpw:evt:${ev.id}`).snapshot.organizerEmail).toBe(senderEmail);
+  });
+
+  it("leaves a host's synced digests alone unless the shown organizer changes", async () => {
+    const start = Date.now() + 24 * HOUR;
+    const digestFor = async (user) => {
+      const w = makeWorld({ user });
+      await w.store.load();
+      await w.rsvp.start();
+      const e = await hostEvent(w.store, { start, end: start + HOUR });
+      await settle(w.rsvp);
+      return w.kv.map.get(`cal:rsvp:links:${e.id}`).digest;
+    };
+    const plain = await digestFor(HOST);
+    expect(await digestFor({ ...HOST, senderEmail: HOST.email })).toBe(plain);
+    expect(await digestFor({ ...HOST, senderEmail: 'host@puter.email' })).not.toBe(plain);
+  });
+
   it('pushes detail edits (new time) to the worker snapshot', async () => {
     const moved = ev.start + 24 * HOUR;
     await world.store.saveEvent({ ...world.store.getEvent(ev.id), start: moved, end: moved + HOUR });

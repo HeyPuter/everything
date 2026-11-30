@@ -20,6 +20,9 @@
  * cannon wearing the app's sending reputation, so it never does:
  *   - no Puter session, no send. `user` is only populated for callers that
  *     come through puter.workers.exec(); everyone else gets 401.
+ *   - the sender's address (Reply-To, the "From" line) is read from their
+ *     session, never from the request: whoami's senderEmail, which for a team
+ *     account is its own puter.email address, else their confirmed email.
  *   - the caller supplies a DOCUMENT, not an email. Subject and body are
  *     composed here, so every message this worker can be made to send is a
  *     signature request (or reminder, or completion notice) for that
@@ -46,7 +49,8 @@
  * Deploy with:  npm run deploy:email-worker
  */
 
-const WORKER_VERSION = '3';
+// '4': the sender's address comes from their session (addressesOf), not the body.
+const WORKER_VERSION = '4';
 
 const SENT_PREFIX = 'mail:sent:';
 const RATE_PREFIX = 'mail:rate:';
@@ -96,19 +100,21 @@ async function callerIdOf(caller) {
 }
 
 /**
- * The caller's own email address, for kind 'owner'. Asking the platform beats
- * trusting the request: a notice about your own document should only ever
- * reach you.
+ * The caller's addresses, from their session. `sender` is what their mail names
+ * them by: whoami's senderEmail (a team account's own puter.email address), else
+ * their confirmed email. `inbox` takes their own notices: the confirmed email,
+ * else `sender`. '' names no address.
  */
-async function callerEmailOf(caller) {
+async function addressesOf(caller) {
   const p = caller && caller.puter;
-  const direct = caller && (caller.email || (p && p.email && typeof p.email === 'string' ? p.email : ''));
-  if (typeof direct === 'string' && lowerEmail(direct)) return lowerEmail(direct);
   try {
     const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
-    return lowerEmail(who && who.email);
+    if (!who) return { sender: '', inbox: '' };
+    const confirmed = who.email_confirmed === true || who.email_confirmed === 1 ? lowerEmail(who.email) : '';
+    const sender = lowerEmail(who.senderEmail) || confirmed;
+    return { sender, inbox: confirmed || sender };
   } catch {
-    return '';
+    return { sender: '', inbox: '' };
   }
 }
 
@@ -249,7 +255,7 @@ function readRequest(body) {
       id: doc.id,
       title: line(doc.title, 300) || '(Untitled document)',
       ownerName: line(doc.ownerName, 200),
-      ownerEmail: lowerEmail(doc.ownerEmail),
+      ownerEmail: '', // the caller's session decides (addressesOf)
       pageCount: Number.isInteger(doc.pageCount) && doc.pageCount > 0 ? doc.pageCount : 0,
       expiresAt: Number.isFinite(doc.expiresAt) && doc.expiresAt > 0 ? Math.round(doc.expiresAt) : 0,
       // The sender's clock at the deadline, minutes east of UTC, so the mail
@@ -546,6 +552,8 @@ router.post('/send', async (ctx) => {
   }
   const req = readRequest(body);
   if (req.error) return json({ error: req.error }, 400);
+  const self = await addressesOf(caller);
+  req.doc.ownerEmail = self.sender;
 
   const kv = kvOf(ctx);
   const rateKey = await quotaKey(callerId);
@@ -559,12 +567,11 @@ router.post('/send', async (ctx) => {
   let sent = 0;
 
   // An owner update is about the caller's own document and goes to the
-  // caller's own address: ask the platform who they are, and only fall back
-  // to the address in the request when it will not say.
+  // caller's verified address.
   let audience = req.recipients;
   if (req.kind === 'owner') {
-    const own = await callerEmailOf(caller);
-    audience = [{ ...req.recipients[0], email: own || req.recipients[0].email, name: '', signUrl: '' }];
+    if (!self.inbox) return json({ error: 'owner_email_unavailable' }, 403);
+    audience = [{ ...req.recipients[0], email: self.inbox, name: '', signUrl: '' }];
   }
 
   for (const signer of audience) {

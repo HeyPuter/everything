@@ -120,7 +120,9 @@ import { toast as defaultToast } from './toast.js';
 // '30': forces each user's RSVP worker to redeploy onto the current runtime
 //      (puter.js with email.sendTransactional); /admin/ping reports it as runtime.
 // '31': a guest's answer notifies the host through puter.notifications.
-export const RSVP_WORKER_VERSION = '32';
+// '33': booking mail takes the host's addresses from the worker owner's session
+//      (senderEmail, else the confirmed email), not from the synced config.
+export const RSVP_WORKER_VERSION = '33';
 
 const CFG_KEY = 'cal:rsvp:cfg';
 const LINKS_PREFIX = 'cal:rsvp:links:';
@@ -260,6 +262,7 @@ export function createRsvpLinks({
 }) {
   let cfg = null;
   let selfEmail = user && typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+  let senderEmail = user?.senderEmail?.trim().toLowerCase() || '';
   let started = false;
   let timer = null;
   let pollTimer = null;
@@ -319,7 +322,7 @@ export function createRsvpLinks({
   function linkableGuests(ev) {
     const organizerEmail = ev.organizer ? ev.organizer.email : selfEmail;
     return (Array.isArray(ev.guests) ? ev.guests : []).filter(
-      (g) => g.email && g.email !== organizerEmail && g.email !== selfEmail,
+      (g) => g.email && g.email !== organizerEmail && g.email !== selfEmail && g.email !== senderEmail,
     );
   }
 
@@ -355,7 +358,19 @@ export function createRsvpLinks({
       localTz(),
       store.getSettings().hour12 !== false,
       guests.map((g) => [g.email, g.name || '']),
+      // Only when it differs, so every other host's stored digests still match.
+      ...(pageOrganizer(ev) !== accountOrganizer(ev) ? [pageOrganizer(ev)] : []),
     ]);
+  }
+
+  function accountOrganizer(ev) {
+    return (ev.organizer && ev.organizer.email) || selfEmail;
+  }
+
+  /** The organizer a guest page shows: mine as senderEmail, anyone else as is. */
+  function pageOrganizer(ev) {
+    const address = accountOrganizer(ev);
+    return senderEmail && address === selfEmail ? senderEmail : address;
   }
 
   /* ---- Worker deployment ------------------------------------------------ */
@@ -646,7 +661,7 @@ export function createRsvpLinks({
       // Already-member entries can slip through when this pull raced the
       // approval's own sync; they're settled, not pending.
       if (!email || seen.has(email)) continue;
-      if (members.has(email) || email === organizerEmail || email === selfEmail) continue;
+      if (members.has(email) || email === organizerEmail || email === selfEmail || email === senderEmail) continue;
       // Just dismissed here: a response computed before the dismissal reached
       // the worker must not resurrect the row.
       if (Date.now() - (dismissedSug.get(`${eventId}:${email}`) || -Infinity) < DISMISS_TOMBSTONE_MS) {
@@ -756,7 +771,7 @@ export function createRsvpLinks({
         // same policy as the email worker).
         meetingUrl: (ev.meeting && ev.meeting.url) || '',
         organizerName: (ev.organizer && ev.organizer.name) || '',
-        organizerEmail: (ev.organizer && ev.organizer.email) || selfEmail,
+        organizerEmail: pageOrganizer(ev),
         recurLabel: ev.recurrence ? describeRecurrence(ev.recurrence, ev.start) : '',
         expiresAt: computeExpiresAt(ev),
         tz: localTz(),
@@ -816,6 +831,7 @@ export function createRsvpLinks({
       const fresh = await Promise.resolve(requestUser()).catch(() => null);
       if (fresh && typeof fresh.email === 'string' && fresh.email) {
         selfEmail = fresh.email.trim().toLowerCase();
+        senderEmail = fresh.senderEmail?.trim().toLowerCase() || '';
       }
     }
     const hosted = store.getAllEvents().filter(isHosted);
