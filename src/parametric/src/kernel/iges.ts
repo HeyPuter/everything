@@ -658,11 +658,14 @@ export async function importIges(text: string, name: string): Promise<IgesImport
   let sheets = 0;
   if (loose.length) {
     let best = sew(loose, fine);
+    let tried = fine;
     for (let t = fine * 10; best.free > 0 && t <= coarse * 1.0001; t *= 10) {
       const next = sew(loose, t);
+      tried = t;
       if (next.free < best.free) best = next;
     }
-    if (best.free > 0 && coarse > fine) {
+    // The coarsest tolerance, unless the steps above ended on it.
+    if (best.free > 0 && coarse > tried * 1.0001) {
       const next = sew(loose, coarse);
       if (next.free < best.free) best = next;
     }
