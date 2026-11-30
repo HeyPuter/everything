@@ -90,7 +90,7 @@ function midPoint(c: Curve3): Pt {
  * and edges. A piece that runs back along an earlier piece of the loop (the
  * seam of a closed surface) reuses that edge the other way round.
  */
-function trimmedFace(w: StepWriter, surface: Surf, loops: Curve3[][], tol: number): number {
+function trimmedFace(w: StepWriter, surface: Surf, sense: boolean, loops: Curve3[][], tol: number): number {
   const surf = w.surface(surface);
   const bounds = loops.map((loop, li) => {
     const n = loop.length;
@@ -123,7 +123,7 @@ function trimmedFace(w: StepWriter, surface: Surf, loops: Curve3[][], tol: numbe
     const el = w.add(`EDGE_LOOP('',${list(oes)})`);
     return w.add(`${li === 0 ? 'FACE_OUTER_BOUND' : 'FACE_BOUND'}('',${ref(el)},.T.)`);
   });
-  return w.add(`ADVANCED_FACE('',${list(bounds)},${ref(surf)},.T.)`);
+  return w.add(`ADVANCED_FACE('',${list(bounds)},${ref(surf)},${sense ? '.T.' : '.F.'})`);
 }
 
 function brepSolid(w: StepWriter, b: Brep): number {
@@ -164,7 +164,7 @@ export function modelToStep(model: IgesModel, name: string, tol: number): string
   const items: number[] = [w.axis2([0, 0, 0], [0, 0, 1], [1, 0, 0])];
   for (const b of model.breps) items.push(brepSolid(w, b));
   if (model.faces.length) {
-    const faces = model.faces.map((f) => trimmedFace(w, f.surface, f.loops, tol));
+    const faces = model.faces.map((f) => trimmedFace(w, f.surface, f.sense, f.loops, tol));
     items.push(w.add(`SHELL_BASED_SURFACE_MODEL('',(${ref(w.add(`OPEN_SHELL('',${list(faces)})`))}))`));
   }
   const rep = w.add(`ADVANCED_BREP_SHAPE_REPRESENTATION('',${list(items)},${ref(gctx)})`);

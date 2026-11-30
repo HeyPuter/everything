@@ -16,7 +16,8 @@ import { EXAMPLES } from '../src/app/examples';
 import { newSurfaceFeature } from '../src/model/surfaces';
 import type { Feature, SkEntity } from '../src/model/types';
 import {
-  type NurbsCurve, angleToParam, arcCurve, clampCurve, curveDomain, curvePoint, distance, elevateDegree, fitCurve, paramToAngle, revolveCurve, surfacePoint,
+  type NurbsCurve, angleToParam, arcCurve, clampCurve, curveDomain, curvePoint, distance, elevateDegree, fitCurve, isoCurve, paramToAngle, reverseCurve, revolveCurve,
+  surfaceDomain, surfacePoint, transposeSurface,
 } from '../src/formats/iges/nurbs';
 import { IgesWriter, asciiOnly, igesReal, writeIges } from '../src/formats/iges/write';
 import { IgesError, parseIges, tokenize } from '../src/formats/iges/parse';
@@ -417,6 +418,28 @@ describe('IGES with the geometry kernel', () => {
     const solids = subShapes(await readStep(r.step), 'solid').map(volume).sort((a, b) => a - b);
     expect(solids[0]).toBeCloseTo(6 * 16 * 10, 6);
     expect(solids[1]).toBeCloseTo((900 - 200) * 10, 6);
+  });
+
+  it('keeps the trimmed part of a B-spline surface read as a torus, whichever way its normal points', async () => {
+    // A band round the inside of a torus (R 40, r 30), half a turn: the trimmed
+    // part of a closed surface, whose other side is a valid face too.
+    const [R, r, t0, t1] = [40, 30, Math.PI - 0.4, Math.PI + 0.4];
+    const band = revolveCurve(arcCurve([R, 0, 0], [r, 0, 0], [0, 0, r], t0, t1), [0, 0, 0], [0, 0, 1], 0, Math.PI);
+    const want = Math.PI * r * (R * (t1 - t0) + r * (Math.sin(t1) - Math.sin(t0)));
+    // Transposed, the same band has its normal the other way.
+    for (const s of [band, transposeSurface(band)]) {
+      const [u0, u1, v0, v1] = surfaceDomain(s);
+      // The boundary runs counterclockwise in (u, v), as IGES has it.
+      const model = [isoCurve(s, 'u', v0), isoCurve(s, 'v', u1), reverseCurve(isoCurve(s, 'u', v1)), reverseCurve(isoCurve(s, 'v', u0))].map((curve) => ({ curve }));
+      const file = writeIges([{ faces: [{ surface: s, loops: [{ model, param: null }] }] }], { name: 'Band', fileName: 'band.igs', resolution: 1e-6 });
+      expect(convertIges(parseIges(file)).faces[0].surface.kind).toBe('torus');
+      const read = await readStep((await importIges(file, 'Band')).step);
+      const oc = getOc();
+      const p = new oc.GProp_GProps();
+      oc.BRepGProp.SurfaceProperties(read.wrapped, p, 1e-9, false);
+      expect(p.Mass() / want).toBeCloseTo(1, 6);
+      p.delete();
+    }
   });
 
   it('leaves out faces with no area rather than reading them as surfaces or solids of their own', async () => {

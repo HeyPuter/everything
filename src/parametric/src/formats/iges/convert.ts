@@ -31,6 +31,8 @@ export type Surf =
 
 export interface TrimmedFace {
   surface: Surf;
+  /** False when the surface's normal is the other way round from the file's surface (the loops run counterclockwise about that one). */
+  sense: boolean;
   /** Loops of model-space curves, head to tail; the outer one first. */
   loops: Curve3[][];
 }
@@ -274,7 +276,7 @@ class Converter {
 
   private trimmed(e: IgesEntity, parent: Mat) {
     const m = this.placed(e, parent);
-    const { surf, nurbs } = this.surface(this.ip(e, 0), m);
+    const { surf, nurbs, sense } = this.surface(this.ip(e, 0), m);
     const n1 = this.ip(e, 1), n2 = this.ip(e, 2);
     const loops: Curve3[][] = [];
     if (n1 === 0) {
@@ -282,12 +284,12 @@ class Converter {
       loops.push(naturalLoop(nurbs, this.tol));
     } else loops.push(this.curveOnSurface(this.ip(e, 3), m, nurbs));
     for (let i = 0; i < n2; i++) loops.push(this.curveOnSurface(this.ip(e, 4 + i), m, nurbs));
-    this.addFace(surf, loops);
+    this.addFace(surf, sense, loops);
   }
 
   private bounded(e: IgesEntity, parent: Mat) {
     const m = this.placed(e, parent);
-    const { surf } = this.surface(this.ip(e, 1), m);
+    const { surf, sense } = this.surface(this.ip(e, 1), m);
     const n = this.ip(e, 2);
     const loops: Curve3[][] = [];
     for (let i = 0; i < n; i++) {
@@ -305,7 +307,7 @@ class Converter {
       }
       loops.push(loop);
     }
-    this.addFace(surf, loops);
+    this.addFace(surf, sense, loops);
   }
 
   private boundedPlane(e: IgesEntity, parent: Mat) {
@@ -313,20 +315,20 @@ class Converter {
     const { surf } = this.surface(e.de, parent);
     const ptr = this.ip(e, 4);
     if (!ptr) return;
-    this.addFace(surf, [this.curves(ptr, m)]);
+    this.addFace(surf, true, [this.curves(ptr, m)]);
   }
 
   private untrimmed(e: IgesEntity, m: Mat) {
-    const { surf, nurbs } = this.surface(e.de, m);
+    const { surf, nurbs, sense } = this.surface(e.de, m);
     if (!nurbs) throw new IgesError('an unbounded surface has no boundary');
-    this.addFace(surf, [naturalLoop(nurbs, this.tol)]);
+    this.addFace(surf, sense, [naturalLoop(nurbs, this.tol)]);
   }
 
-  private addFace(surface: Surf, loops: Curve3[][]) {
+  private addFace(surface: Surf, sense: boolean, loops: Curve3[][]) {
     const clean = loops.map((l) => orientLoop(l.filter((c) => !isDegenerate(c, this.tol * 0.01)).map((c) => recogniseCurve(c, this.tol)), Math.max(this.tol * 10, 1e-4))).filter((l) => l.length);
     if (!clean.length) throw new IgesError('the face has no boundary');
     for (const l of clean) for (const c of l) this.note(curveStart(c));
-    this.faces.push({ surface, loops: clean });
+    this.faces.push({ surface, sense, loops: clean });
   }
 
   /** A 142's boundary as model-space curves; from the parameter-space curve when there is no model-space one. */
@@ -513,14 +515,14 @@ class Converter {
   // ----- surfaces -----
 
   /** A surface entity: its exact form for STEP, and NURBS where it has a parametrisation (for natural boundaries and parameter-space curves). */
-  private surface(de: number, parent: Mat): { surf: Surf; nurbs: NurbsSurface | null } {
+  private surface(de: number, parent: Mat): { surf: Surf; nurbs: NurbsSurface | null; sense: boolean } {
     const e = this.ent(de);
     const m = this.placed(e, parent);
     const s = scaleOf(m);
     switch (e.type) {
       case 128: {
         const n = mapSurface(this.bsplineSurface(e), (p) => apply(m, p));
-        return { surf: recogniseNurbs(n, this.tol), nurbs: n };
+        return withSense(recogniseNurbs(n, this.tol), n);
       }
       case 108: {
         const A = this.p(e, 0), B = this.p(e, 1), C = this.p(e, 2), D = this.p(e, 3);
@@ -529,16 +531,16 @@ class Converter {
         const n = [A, B, C];
         const o = apply(m, mul(n, D / l2));
         const z = unit(applyDir(m, n));
-        return { surf: { kind: 'plane', o, z, x: perpendicular(z) }, nurbs: null };
+        return { surf: { kind: 'plane', o, z, x: perpendicular(z) }, nurbs: null, sense: true };
       }
-      case 190: case 192: case 194: case 196: case 198: return { surf: this.analytic(e, m, s), nurbs: null };
+      case 190: case 192: case 194: case 196: case 198: return { surf: this.analytic(e, m, s), nurbs: null, sense: true };
       case 118: {
         const c0 = this.singleCurve(this.ip(e, 0), m).nurbs;
         let c1 = this.singleCurve(this.ip(e, 1), m).nurbs;
         if (this.ip(e, 2) === 1) c1 = reverseCurve(c1);
         const n = ruledSurface(c0, c1);
         if (!n) throw new IgesError('a ruled surface could not be built');
-        return { surf: recogniseNurbs(n, this.tol), nurbs: n };
+        return withSense(recogniseNurbs(n, this.tol), n);
       }
       case 120: {
         const axis = this.curves(this.ip(e, 0), m)[0];
@@ -547,18 +549,18 @@ class Converter {
         const a0 = this.p(e, 2), a1 = this.p(e, 3, 2 * Math.PI);
         const o = axis.a, z = unit(sub(axis.b, axis.a));
         const n = revolveCurve(g.nurbs, o, z, Math.min(a0, a1), Math.max(a0, a1));
-        return { surf: revolution(g.curve, o, z, this.tol), nurbs: n };
+        return withSense(revolution(g.curve, o, z, this.tol), n);
       }
       case 122: {
         const g = this.singleCurve(this.ip(e, 0), m);
         const end = apply(m, [this.p(e, 1), this.p(e, 2), this.p(e, 3)]);
         const d = sub(end, curveStart(g.curve));
         const n = extrudeCurve(reparamCurve(g.nurbs, 0, 1), d, 0, 1);
-        return { surf: extrusion(g.curve, d, this.tol), nurbs: n };
+        return withSense(extrusion(g.curve, d, this.tol), n);
       }
       case 114: {
         const n = mapSurface(this.parametricSurface(e), (p) => apply(m, p));
-        return { surf: recogniseNurbs(n, this.tol), nurbs: n };
+        return withSense(recogniseNurbs(n, this.tol), n);
       }
       case 140: throw new IgesError('offset surfaces are not supported');
       default: throw new IgesError(`surface type ${e.type} is not supported`);
@@ -703,7 +705,7 @@ class Converter {
         try {
           const f = this.ent(fd);
           const fm = this.placed(f, sm);
-          const { surf } = this.surface(this.ip(f, 0), fm);
+          const { surf, sense: same } = this.surface(this.ip(f, 0), fm);
           const nl = this.ip(f, 1);
           const loops: { e: number; fwd: boolean }[][] = [];
           for (let l = 0; l < nl; l++) {
@@ -720,7 +722,7 @@ class Converter {
             }
             if (loop.length) loops.push(loop);
           }
-          if (loops.length) out.push({ surface: surf, sense: of === sense, loops });
+          if (loops.length) out.push({ surface: surf, sense: (of === sense) === same, loops });
         } catch (err) {
           this.fail(this.ent(fd), err);
         }
@@ -763,6 +765,44 @@ function naturalLoop(s: NurbsSurface, tol: number): Curve3[] {
 }
 
 // ---------- recognising exact surfaces ----------
+
+/** The normal of an exact surface at a point on it (as the kernel orients it), or null where it has none. */
+function exactNormal(s: Surf, p: Pt): Pt | null {
+  if (s.kind === 'plane') return s.z;
+  if (s.kind !== 'cylinder' && s.kind !== 'cone' && s.kind !== 'sphere' && s.kind !== 'torus') return null;
+  const d = sub(p, s.o);
+  const h = dot(d, s.z);
+  const radial = sub(d, mul(s.z, h));
+  const rho = norm(radial);
+  if (s.kind === 'sphere') return norm(d) > 0 ? unit(d) : null;
+  if (!(rho > 0)) return null;
+  if (s.kind === 'cylinder') return mul(radial, 1 / rho);
+  if (s.kind === 'cone') return sub(mul(radial, Math.cos(s.angle) / rho), mul(s.z, Math.sin(s.angle)));
+  const n = sub(d, mul(radial, s.R / rho));
+  return norm(n) > 0 ? unit(n) : null;
+}
+
+/**
+ * An exact surface recognised from a NURBS one, and whether it faces the same
+ * way: boundaries run counterclockwise about the file's surface normal, and
+ * the exact surface's own orientation (its axis) may be the other way round.
+ */
+function withSense(surf: Surf, n: NurbsSurface): { surf: Surf; nurbs: NurbsSurface; sense: boolean } {
+  const [u0, u1, v0, v1] = surfaceDomain(n);
+  for (const [fu, fv] of [[0.5, 0.5], [0.31, 0.63], [0.71, 0.27]]) {
+    const u = u0 + (u1 - u0) * fu, v = v0 + (v1 - v0) * fv;
+    const hu = (u1 - u0) * 1e-6, hv = (v1 - v0) * 1e-6;
+    const su = sub(surfacePoint(n, u + hu, v), surfacePoint(n, u - hu, v));
+    const sv = sub(surfacePoint(n, u, v + hv), surfacePoint(n, u, v - hv));
+    const normal = cross(su, sv);
+    const want = exactNormal(surf, surfacePoint(n, u, v));
+    // Skip a point where the NURBS is degenerate (a pole) or the exact surface has no normal.
+    if (!want || !(norm(normal) > 1e-6 * norm(su) * norm(sv))) continue;
+    const c = dot(unit(normal), want);
+    if (Math.abs(c) > 0.5) return { surf, nurbs: n, sense: c > 0 };
+  }
+  return { surf, nurbs: n, sense: true };
+}
 
 /** A NURBS surface as a plane, cylinder, cone, sphere or torus when it is one (checked on a grid of points); else NURBS. */
 function recogniseNurbs(n: NurbsSurface, tol: number): Surf {
