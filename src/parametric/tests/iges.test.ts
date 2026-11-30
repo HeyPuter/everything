@@ -280,6 +280,25 @@ describe('IGES entities', () => {
     square(b, '01000000');
     expect(convert(b).faces).toHaveLength(1);
   });
+
+  it('skips a face whose B-splines have weights that are not positive, keeping the others', () => {
+    for (const bad of [0, -1]) {
+      const w = new IgesWriter();
+      squareFace(w, (srf) => w.add(142, [1, srf, 0, w.add(102, [4, ...lines(w, [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]])], { status: '00010000' }), 2], { status: '00010000' }));
+      // A side that is a rational quadratic with a middle weight of `bad`.
+      squareFace(w, (srf) => {
+        const side = w.add(126, [2, 2, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, { real: bad }, 1, 0, 0, 0, 5, -1, 0, 10, 0, 0, 0, 1, 0, 0, 0], { status: '00010000' });
+        const rest = lines(w, [[10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 0]]).slice(0, 3);
+        return w.add(142, [1, srf, 0, w.add(102, [4, side, ...rest], { status: '00010000' }), 2], { status: '00010000' });
+      });
+      // A surface with a weight of `bad`.
+      const srf = w.add(128, [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, { real: bad }, 1, 1, 0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0, 0, 1, 0, 1]);
+      const m = convert(w);
+      expect(m.faces).toHaveLength(1);
+      expect(m.skipped).toBe(2);
+      expect(m.problems).toEqual([expect.stringMatching(/curve has invalid weights/), expect.stringMatching(new RegExp(`^128#${srf}: .*surface has invalid weights`))]);
+    }
+  });
 });
 
 describe('IGES with the geometry kernel', () => {

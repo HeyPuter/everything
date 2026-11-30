@@ -410,7 +410,7 @@ class Converter {
     at += 3 * (K + 1);
     const v0 = this.p(e, at, knots[M]), v1 = this.p(e, at + 1, knots[K + 1]);
     const c: NurbsCurve = { degree: M, knots, poles, weights: poly || weights.every((w) => w === 1) ? null : weights };
-    if (!c.weights && !poly && weights.some((w) => !(w > 0))) throw new IgesError('a B-spline curve has invalid weights');
+    if (c.weights && weights.some((w) => !(w > 0))) throw new IgesError('a B-spline curve has invalid weights');
     return clampCurve(c, Math.min(v0, v1), Math.max(v0, v1));
   }
 
@@ -591,6 +591,7 @@ class Converter {
     at += 3 * nu * nv;
     const range: [number, number, number, number] = [this.p(e, at, knotsU[M1]), this.p(e, at + 1, knotsU[K1 + 1]), this.p(e, at + 2, knotsV[M2]), this.p(e, at + 3, knotsV[K2 + 1])];
     const rational = !poly && weights.some((r) => r.some((w) => w !== 1));
+    if (rational && weights.some((r) => r.some((w) => !(w > 0)))) throw new IgesError('a B-spline surface has invalid weights');
     const s: NurbsSurface = { degU: M1, degV: M2, knotsU, knotsV, poles, weights: rational ? weights : null };
     return clampSurface(s, [Math.min(range[0], range[1]), Math.max(range[0], range[1]), Math.min(range[2], range[3]), Math.max(range[2], range[3])]);
   }
