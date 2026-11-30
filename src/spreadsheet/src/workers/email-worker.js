@@ -39,7 +39,9 @@
  * Deploy with:  npm run deploy:email-worker
  */
 
-const WORKER_VERSION = '1';
+// '2': Reply-To is the session's senderEmail (a team account's own
+//      puter.email address), else its email only once confirmed.
+const WORKER_VERSION = '2';
 
 const RATE_PREFIX = 'mail:rate:';
 const MENTION_PREFIX = 'mail:mention:';
@@ -64,29 +66,42 @@ function callerOf(ctx) {
   return (ctx && (ctx.user || ctx.requestor)) || null;
 }
 
-/** Who the caller is, from their own session: { id, username, email }. id '' when it cannot be told. */
+/** Who the caller is, from their own session: { id, username, replyTo }. id '' when it cannot be told. */
 async function identityOf(caller) {
-  const out = { id: '', username: '', email: '' };
+  const out = { id: '', username: '', replyTo: '' };
   if (!caller) return out;
   const pick = (o) => {
     if (!o || typeof o !== 'object') return;
     const id = o.uuid || o.uid || o.user_uuid;
     if (!out.id && typeof id === 'string' && id) out.id = id;
     if (!out.username && typeof o.username === 'string' && o.username) out.username = o.username;
-    if (!out.email && typeof o.email === 'string') out.email = lowerEmail(o.email);
   };
   pick(caller);
   pick(caller.puter);
+  // The reply address only ever comes from whoami, so it is always asked.
   const p = caller.puter;
-  if (!out.id || !out.username || !out.email) {
-    try {
-      pick(p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null);
-    } catch {
-      /* an unreachable whoami is not an identity */
-    }
+  try {
+    const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
+    pick(who);
+    out.replyTo = replyToOf(who);
+  } catch {
+    /* an unreachable whoami is not an identity */
   }
   if (!out.id && out.username) out.id = out.username;
   return out;
+}
+
+/**
+ * Where replies to the caller's mail go: whoami's senderEmail (a team account's
+ * is its own puter.email address, since its email is the team's claim), else
+ * the account email once confirmed. '' sends with no Reply-To.
+ */
+function replyToOf(who) {
+  if (!who || typeof who !== 'object') return '';
+  const sender = lowerEmail(who.senderEmail);
+  if (sender) return sender;
+  const unconfirmed = who.email_confirmed === false || who.email_confirmed === 0;
+  return unconfirmed ? '' : lowerEmail(who.email);
 }
 
 function kvOf(ctx) {
@@ -509,7 +524,7 @@ async function deliver(ctx, kind) {
         subject: message.subject,
         text: message.text,
         html: message.html,
-        replyTo: sender.email || undefined,
+        replyTo: sender.replyTo || undefined,
         attachments,
       })) || {};
       if ((out.suppressed || []).includes(person.email)) {

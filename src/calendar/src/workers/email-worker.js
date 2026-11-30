@@ -84,7 +84,10 @@
 // '13': a session is not enough to send: the account must be a permanent one
 //      whose email is not awaiting confirmation (403 account_not_verified).
 //      A temporary account takes no signup, so anyone could mint one and mail.
-const WORKER_VERSION = '13';
+// '14': the caller's whoami senderEmail (a team account's own puter.email
+//      address) counts as theirs; organizer_mismatch / attendee_mismatch carry
+//      detail 'email_unconfirmed' for the caller's own unconfirmed email.
+const WORKER_VERSION = '14';
 
 const SENT_PREFIX = 'mail:sent:';
 const RATE_PREFIX = 'mail:rate:';
@@ -149,8 +152,8 @@ function usernameOf(value) {
 }
 
 /**
- * Who the caller is, in the two addresses a mail may speak for them as —
- * read from their Puter session and NEVER from the request body:
+ * Who the caller is, in the addresses a mail may speak for them as — read
+ * from their Puter session and NEVER from the request body:
  *
  *   mailbox  `<username>@puter.email`, the address Puter itself gives the
  *            account. It is every mail's Reply-To: derived here, so no request
@@ -158,34 +161,50 @@ function usernameOf(value) {
  *   email    the account's own email, when the platform shares it (it is
  *            withheld until the user lets the app read it) and has not marked
  *            it unconfirmed — an address nobody proved they own names nobody.
+ *   sender   whoami's senderEmail: the address Puter says mail for the account
+ *            should use (a team account's is its own puter.email address).
  *
  * Like the id (callerIdOf), the username is usually not sitting on the caller
  * object, so the caller's own Puter is asked. No username means no mailbox,
  * and the routes refuse to send rather than fall back to what the body says.
  */
 async function callerAddressesOf(caller) {
-  if (!caller) return { mailbox: '', email: '' };
+  if (!caller) return { mailbox: '', email: '', sender: '', unconfirmed: '' };
   const p = caller.puter;
   let username = usernameOf(caller.username) || usernameOf(p && p.username);
   let email = typeof caller.email === 'string' ? lowerEmail(caller.email) : '';
-  if (!username || !email) {
-    try {
-      const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
-      if (who) {
-        username = username || usernameOf(who.username);
-        const unconfirmed = who.email_confirmed === false || who.email_confirmed === 0;
-        if (!email && !unconfirmed && typeof who.email === 'string') email = lowerEmail(who.email);
+  // The account email when the platform marks it unconfirmed. Never vouched
+  // for; only lets a refusal say why.
+  let unconfirmed = '';
+  let sender = ''; // only ever on whoami, so it is always asked
+  try {
+    const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
+    if (who) {
+      username = username || usernameOf(who.username);
+      sender = lowerEmail(who.senderEmail);
+      const isUnconfirmed = who.email_confirmed === false || who.email_confirmed === 0;
+      if (!email && typeof who.email === 'string') {
+        if (isUnconfirmed) unconfirmed = lowerEmail(who.email);
+        else email = lowerEmail(who.email);
       }
-    } catch {
-      /* an unreachable /whoami names nobody */
     }
+  } catch {
+    /* an unreachable /whoami names nobody */
   }
-  return { mailbox: username ? `${username}@puter.email` : '', email };
+  return { mailbox: username ? `${username}@puter.email` : '', email, sender, unconfirmed };
 }
 
 /** Is `address` one of the caller's own (see callerAddressesOf)? */
 function isCallerAddress(self, address) {
-  return Boolean(address) && (address === self.mailbox || address === self.email);
+  return Boolean(address) && (address === self.mailbox || address === self.email || address === self.sender);
+}
+
+/** 403 for an address that is not the caller's. Older accounts were never asked
+ *  to confirm their email, so their own address lands here too; `detail` tells
+ *  the app to ask for a confirmation rather than a new sign-in. */
+function addressRefusal(error, self, address) {
+  const unconfirmed = Boolean(address) && address === self.unconfirmed;
+  return json(unconfirmed ? { error, detail: 'email_unconfirmed' } : { error }, 403);
 }
 
 /**
@@ -841,7 +860,7 @@ async function deliver(ctx, forcedKind = '') {
   // for is refused, not waved through: "the platform did not say" is exactly
   // the case a forged organizer would arrive in.
   if (req.event.organizerEmail && !isCallerAddress(self, req.event.organizerEmail)) {
-    return json({ error: 'organizer_mismatch' }, 403);
+    return addressRefusal('organizer_mismatch', self, req.event.organizerEmail);
   }
 
   // Event cancellation digests are shared by all recipients, including across
@@ -1100,7 +1119,7 @@ async function deliverReply(ctx) {
   }
 
   if (!isCallerAddress(self, req.attendee.email)) {
-    return json({ error: 'attendee_mismatch' }, 403);
+    return addressRefusal('attendee_mismatch', self, req.attendee.email);
   }
 
   const kv = kvOf(ctx);

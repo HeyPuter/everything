@@ -20,6 +20,9 @@
  * cannon wearing the app's sending reputation, so it never does:
  *   - no Puter session, no send. `user` is only populated for callers that
  *     come through puter.workers.exec(); everyone else gets 401.
+ *   - the sender's address (Reply-To, the "From" line) is read from their
+ *     session, never from the request: whoami's senderEmail, which for a team
+ *     account is its own puter.email address, else their confirmed email.
  *   - the caller supplies a DOCUMENT, not an email. Subject and body are
  *     composed here, so every message this worker can be made to send is a
  *     signature request (or reminder, or completion notice) for that
@@ -46,7 +49,8 @@
  * Deploy with:  npm run deploy:email-worker
  */
 
-const WORKER_VERSION = '3';
+// '4': the sender's address comes from their session (senderOf), not the body.
+const WORKER_VERSION = '4';
 
 const SENT_PREFIX = 'mail:sent:';
 const RATE_PREFIX = 'mail:rate:';
@@ -107,6 +111,24 @@ async function callerEmailOf(caller) {
   try {
     const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
     return lowerEmail(who && who.email);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The address the caller's mail names them by: whoami's senderEmail (a team
+ * account's is its own puter.email address, since its email is the team's
+ * claim), else their email once confirmed. '' names no address.
+ */
+async function senderOf(caller) {
+  const p = caller && caller.puter;
+  try {
+    const who = p && p.auth && typeof p.auth.getUser === 'function' ? await p.auth.getUser() : null;
+    if (!who) return '';
+    const sender = lowerEmail(who.senderEmail);
+    if (sender) return sender;
+    return who.email_confirmed === false || who.email_confirmed === 0 ? '' : lowerEmail(who.email);
   } catch {
     return '';
   }
@@ -249,7 +271,7 @@ function readRequest(body) {
       id: doc.id,
       title: line(doc.title, 300) || '(Untitled document)',
       ownerName: line(doc.ownerName, 200),
-      ownerEmail: lowerEmail(doc.ownerEmail),
+      ownerEmail: '', // the caller's session decides (senderOf)
       pageCount: Number.isInteger(doc.pageCount) && doc.pageCount > 0 ? doc.pageCount : 0,
       expiresAt: Number.isFinite(doc.expiresAt) && doc.expiresAt > 0 ? Math.round(doc.expiresAt) : 0,
       // The sender's clock at the deadline, minutes east of UTC, so the mail
@@ -546,6 +568,7 @@ router.post('/send', async (ctx) => {
   }
   const req = readRequest(body);
   if (req.error) return json({ error: req.error }, 400);
+  req.doc.ownerEmail = await senderOf(caller);
 
   const kv = kvOf(ctx);
   const rateKey = await quotaKey(callerId);

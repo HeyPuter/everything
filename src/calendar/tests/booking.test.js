@@ -1780,3 +1780,31 @@ describe("booking: the host's public name", () => {
     expect(world.store.getSettings().bookingName).toBe('');
   });
 });
+
+describe("booking: a team account's sending address", () => {
+  const cfgOf = (world) => workerOf(world).kv.map.get('bookw:cfg');
+
+  it('names its senderEmail as organizer, while notices and its own events keep its email', async () => {
+    const world = makeWorld({ user: { ...HOST, senderEmail: 'nariman@puter.email' } });
+    await world.store.load();
+    await world.booking.start();
+    const page = await world.booking.savePage({ title: 'Office hours', durationMin: 60, minNoticeMin: 0 });
+    await settle(world.booking);
+    expect(cfgOf(world)).toMatchObject({ organizerEmail: 'nariman@puter.email', notifyEmail: HOST.email });
+
+    const out = await guestBook(world, page.id, await firstSlot(world, page.id));
+    await world.booking.refresh();
+    await settle(world.booking);
+    expect(world.store.getEvent(out.booking.id).organizer).toEqual({ email: HOST.email });
+  });
+
+  it('syncs no notifyEmail when senderEmail is the account email', async () => {
+    const world = makeWorld({ user: { ...HOST, senderEmail: HOST.email } });
+    await world.store.load();
+    await world.booking.start();
+    await world.booking.savePage({ title: 'Office hours', durationMin: 60 });
+    await settle(world.booking);
+    expect(cfgOf(world).organizerEmail).toBe(HOST.email);
+    expect(cfgOf(world).notifyEmail).toBe('');
+  });
+});

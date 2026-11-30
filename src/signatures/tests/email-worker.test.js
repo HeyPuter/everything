@@ -4,12 +4,16 @@ import { instantiateWorker, makeKv, sha256Hex } from './helpers/worker-harness.j
 
 const LINK = `https://doc-sign-abc12.puter.work/sign/${'a'.repeat(40)}`;
 
-function makeCaller(sendImpl) {
+// What whoami says of the caller: the worker takes their address from here.
+const ACCOUNT = { uuid: 'user-1', email: 'alex@example.com', email_confirmed: true };
+
+function makeCaller(sendImpl, account = ACCOUNT) {
   return {
     uuid: 'user-1',
     puter: {
       authToken: 'caller-token',
       email: { send: vi.fn(sendImpl || (async () => ({}))) },
+      auth: { getUser: async () => account },
     },
   };
 }
@@ -66,6 +70,31 @@ describe('email worker', () => {
     expect(message.replyTo).toBe('alex@example.com');
     expect(message.text).toContain(LINK);
     expect(message.html).toContain(LINK);
+  });
+
+  it("names the sender by their session's address, whatever the request claims", async () => {
+    const forged = request({ doc: { ...request().doc, ownerEmail: 'ceo@bank.example' } });
+    const send = async (account) => {
+      const o = makeOwner();
+      const w = instantiateWorker(rawSource, { me: o.me });
+      await w.call('POST', '/send', { json: forged, user: makeCaller(null, account) });
+      return o.me.puter.email.send.mock.calls[0][0];
+    };
+
+    const confirmed = await send(ACCOUNT);
+    expect(confirmed.replyTo).toBe('alex@example.com');
+    expect(confirmed.text).toContain('From: Alex <alex@example.com>');
+    expect(confirmed.text).not.toContain('ceo@bank.example');
+
+    // A team account sends as its own puter.email address.
+    const team = await send({ ...ACCOUNT, email_confirmed: 0, senderEmail: 'alex@puter.email' });
+    expect(team.replyTo).toBe('alex@puter.email');
+    expect(team.text).toContain('From: Alex <alex@puter.email>');
+
+    // An unconfirmed email names nobody.
+    const unconfirmed = await send({ ...ACCOUNT, email_confirmed: 0 });
+    expect(unconfirmed.replyTo).toBeUndefined();
+    expect(unconfirmed.text).not.toContain('alex@example.com');
   });
 
   it('sends one message per address in a request, whatever it is asked for', async () => {

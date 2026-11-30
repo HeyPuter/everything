@@ -1374,6 +1374,21 @@ describe('booking worker: emails (best-effort)', () => {
     expect(hostMail.html).toContain('<h1 style="margin:0;color:#111827;font-size:20px;line-height:1.3">New booking</h1>');
   });
 
+  it("names a team account's puter.email organizer to the guest, and notifies its notifyEmail", async () => {
+    const send = vi.fn(async () => ({}));
+    const worker = await loadWorker({ email: { sendTransactional: send } });
+    await syncBooking(worker, { organizerEmail: 'host@puter.email', notifyEmail: 'host@example.com' });
+    const res = await book(worker, 'abcd1234', { start: Date.UTC(2027, 0, 4, 9) });
+    expect((await res.json()).emailed).toEqual({ guest: true, host: true });
+    const guestMail = send.mock.calls.find(([m]) => m.to === 'ada@example.com')[0];
+    expect(guestMail.replyTo).toBe('host@puter.email');
+    const ics = Buffer.from(guestMail.attachments[0].content, 'base64').toString('utf8');
+    expect(ics).toContain('ORGANIZER;CN="Nariman":mailto:host@puter.email');
+    expect(ics).not.toContain('host@example.com');
+    expect(send.mock.calls.find(([m]) => m.to === 'host@example.com')[0].subject).toContain('New booking');
+    expect(send.mock.calls.some(([m]) => m.to === 'host@puter.email')).toBe(false);
+  });
+
   it('a failing mailer never fails the booking', async () => {
     const send = vi.fn(async () => {
       throw new Error('smtp down');

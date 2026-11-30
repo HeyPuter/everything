@@ -939,7 +939,8 @@ function fmtWhen(s) {
  *
  * KV layout (booking half):
  *   bookw:cfg                 -> { pages, busy, organizerName, organizerEmail,
- *                                  organizerPicture, hour12, updatedAt }
+ *                                  notifyEmail, organizerPicture, hour12,
+ *                                  updatedAt }
  *   bookw:bkg:<id>            -> the booking record (incl. tokenHash)
  *   bookw:tok:<sha256(token)> -> { bookingId }
  *   bookw:slot:<startMs>      -> { bookingId }   (the claim key)
@@ -1277,6 +1278,7 @@ function sanitizeBookingSync(body) {
     busy: merged,
     organizerName: str(src.organizerName, 200).trim(),
     organizerEmail: lowerEmail(src.organizerEmail),
+    notifyEmail: lowerEmail(src.notifyEmail),
     organizerPicture: bookPicture(src.organizerPicture),
     hour12: src.hour12 !== false,
     updatedAt: Date.now(),
@@ -1286,13 +1288,14 @@ function sanitizeBookingSync(body) {
 async function loadBookingCfg(kv) {
   const cfg = coerce(await kv.get(BOOK_CFG_KEY));
   if (!cfg || typeof cfg !== 'object') {
-    return { pages: {}, busy: [], organizerName: '', organizerEmail: '', organizerPicture: '', hour12: true };
+    return { pages: {}, busy: [], organizerName: '', organizerEmail: '', notifyEmail: '', organizerPicture: '', hour12: true };
   }
   return {
     pages: cfg.pages && typeof cfg.pages === 'object' ? cfg.pages : {},
     busy: Array.isArray(cfg.busy) ? cfg.busy : [],
     organizerName: typeof cfg.organizerName === 'string' ? cfg.organizerName : '',
     organizerEmail: typeof cfg.organizerEmail === 'string' ? cfg.organizerEmail : '',
+    notifyEmail: typeof cfg.notifyEmail === 'string' ? cfg.notifyEmail : '',
     organizerPicture: typeof cfg.organizerPicture === 'string' ? cfg.organizerPicture : '',
     hour12: cfg.hour12 !== false,
   };
@@ -1759,10 +1762,16 @@ async function sendGuestConfirmMail(ctx, cfg, booking, token, origin) {
   });
 }
 
+/** Where the host's own notices go: their account email when the organizer
+ *  guests see is a different address (a team account's puter.email one). */
+function hostInbox(cfg) {
+  return cfg.notifyEmail || cfg.organizerEmail;
+}
+
 /** New-booking notice to the host (their calendar shows it on next open; this
  *  is the "someone booked you" ping in between). */
 async function sendHostBookedMail(ctx, cfg, page, booking) {
-  if (!cfg.organizerEmail) return false;
+  if (!hostInbox(cfg)) return false;
   const when = bookWhen(booking, page.tz, cfg.hour12);
   const who = booking.name ? `${booking.name} (${booking.email})` : booking.email;
   const joinUrl = meetingLink(booking.meetingUrl);
@@ -1793,12 +1802,12 @@ async function sendHostBookedMail(ctx, cfg, page, booking) {
     `<p style="margin:16px 0 0;font-size:13px;color:#6b7280">It will appear on your calendar the next time you open it.</p>` +
     bookFooterHtml() +
     `</div></div>`;
-  return sendBookingMail(ctx, { to: cfg.organizerEmail, subject, text, html, replyTo: booking.email });
+  return sendBookingMail(ctx, { to: hostInbox(cfg), subject, text, html, replyTo: booking.email });
 }
 
 /** Cancellation notice to the host, including a receipt for their own cancellation. */
 async function sendHostCancelMail(ctx, cfg, booking, cancelledBy) {
-  if (!cfg.organizerEmail) return false;
+  if (!hostInbox(cfg)) return false;
   const who = booking.name ? `${booking.name} (${booking.email})` : booking.email;
   const hostWhen = bookWhen(booking, (cfg.pages[booking.pageId] || {}).tz || booking.tz, cfg.hour12);
   const hostCancelled = cancelledBy === 'host';
@@ -1807,7 +1816,7 @@ async function sendHostCancelMail(ctx, cfg, booking, cancelledBy) {
     ? `You cancelled the "${booking.pageTitle}" booking with ${who}.`
     : `${who} cancelled their "${booking.pageTitle}" booking.`;
   return sendBookingMail(ctx, {
-    to: cfg.organizerEmail,
+    to: hostInbox(cfg),
     subject: bookLine(`Cancelled: ${booking.name || booking.email} — ${hostWhen}`, 200),
     text: `${intro}\n\nWhen: ${hostWhen}${reason}\n\nThe time is open again, and the event will leave your calendar the next time you open it.`,
     html:

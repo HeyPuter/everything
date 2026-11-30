@@ -120,7 +120,9 @@ import { toast as defaultToast } from './toast.js';
 // '30': forces each user's RSVP worker to redeploy onto the current runtime
 //      (puter.js with email.sendTransactional); /admin/ping reports it as runtime.
 // '31': a guest's answer notifies the host through puter.notifications.
-export const RSVP_WORKER_VERSION = '32';
+// '33': the booking config's notifyEmail takes the host's own notices when the
+//      organizer guests see is another address (a team account's puter.email).
+export const RSVP_WORKER_VERSION = '33';
 
 const CFG_KEY = 'cal:rsvp:cfg';
 const LINKS_PREFIX = 'cal:rsvp:links:';

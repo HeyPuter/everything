@@ -18,7 +18,7 @@ describe('email worker: access and health', () => {
   it('answers /health without a session', async () => {
     const w = loadEmailWorker();
     const res = await w.call('GET', '/health', { asUser: null });
-    expect(res.data).toMatchObject({ ok: true, version: '1' });
+    expect(res.data).toMatchObject({ ok: true, version: '2' });
   });
 
   it('refuses to send for a caller without a Puter session', async () => {
@@ -34,6 +34,23 @@ describe('email worker: access and health', () => {
     expect(res.data.has).toEqual({ puter: true, authToken: true, email: true });
     expect(JSON.stringify(res.data)).not.toContain('caller-token');
     expect(JSON.stringify(res.data)).not.toContain('owner-token');
+  });
+});
+
+describe('email worker: where replies go', () => {
+  const replyToFor = async (caller) => {
+    const w = loadEmailWorker({ caller: { uuid: 'u-1', username: 'demo', ...caller } });
+    expect((await w.call('POST', '/copies', { json: copy() })).status).toBe(200);
+    return w.sent[0].replyTo;
+  };
+
+  it("uses the session's senderEmail, a team account's own puter.email address", async () => {
+    expect(await replyToFor({ email: 'demo@example.com', email_confirmed: 0, senderEmail: 'demo@puter.email' })).toBe('demo@puter.email');
+  });
+
+  it('uses the account email only once it is confirmed', async () => {
+    expect(await replyToFor({ email: 'demo@example.com', email_confirmed: true })).toBe('demo@example.com');
+    expect(await replyToFor({ email: 'demo@example.com', email_confirmed: 0 })).toBeUndefined();
   });
 });
 

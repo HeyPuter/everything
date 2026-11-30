@@ -328,6 +328,9 @@ export function createBooking({
   let lastPullAt = 0;
   let lastDigest = '';
   let selfEmail = user && typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+  // whoami's senderEmail: what guests see as the organizer. A team account's is
+  // its own puter.email address; its notices still go to selfEmail.
+  let senderEmail = user && typeof user.senderEmail === 'string' ? user.senderEmail.trim().toLowerCase() : '';
   const selfName = (user && typeof user.username === 'string' && user.username) || '';
   // The host's profile picture as last resolved for publishing, and when that
   // was (see organizerPicture).
@@ -1064,6 +1067,9 @@ export function createBooking({
       if (fresh && typeof fresh.email === 'string' && fresh.email) {
         selfEmail = fresh.email.trim().toLowerCase();
       }
+      if (fresh && typeof fresh.senderEmail === 'string' && fresh.senderEmail) {
+        senderEmail = fresh.senderEmail.trim().toLowerCase();
+      }
     }
 
     const list = getPages();
@@ -1089,7 +1095,8 @@ export function createBooking({
       pages: list,
       busy: computeBusy(store, horizon, now(), { alreadyKnown: workerKnows }),
       organizerName: displayName(),
-      organizerEmail: selfEmail,
+      organizerEmail: senderEmail || selfEmail,
+      ...(senderEmail && senderEmail !== selfEmail ? { notifyEmail: selfEmail } : {}),
       // Read only for the pages that publish it, and only as often as its TTL
       // allows — a host with no such page never requests their profile picture.
       organizerPicture: await organizerPicture(list.some((p) => p.avatar)),

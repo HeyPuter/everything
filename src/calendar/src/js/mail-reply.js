@@ -24,7 +24,7 @@
  * dialog, and `sendReply` is reached solely through its "Send" button.
  */
 import { toICS } from './ics.js';
-import { EMAIL_WORKER_URL, ACCOUNT_NOT_VERIFIED, digest, describeWhen } from './invites.js';
+import { EMAIL_WORKER_URL, ACCOUNT_NOT_VERIFIED, EMAIL_UNCONFIRMED, digest, describeWhen } from './invites.js';
 import { getUser, requestUserEmail } from './auth.js';
 import { isBlocked } from './offline.js';
 import { toast as defaultToast } from './toast.js';
@@ -94,6 +94,7 @@ function replyFailureMessage(status, data) {
   if (status === 401 || code === 'sign_in_required') return 'Sign in to Puter again to send your reply.';
   if (status === 429 || code === 'daily_limit') return "You've reached today's email limit. Try again tomorrow.";
   if (code === 'account_not_verified') return ACCOUNT_NOT_VERIFIED;
+  if (data && data.detail === 'email_unconfirmed') return EMAIL_UNCONFIRMED;
   if (status === 403 || code === 'attendee_mismatch') {
     return 'Sign in to Puter again — this reply would not be sent from your account.';
   }

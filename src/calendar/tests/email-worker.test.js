@@ -517,7 +517,43 @@ describe('email worker: the organizer must be the caller', () => {
     };
     const res = await post(world, withOrganizer('ceo@bank.example'), { user: unconfirmed });
     expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'organizer_mismatch', detail: 'email_unconfirmed' });
     expect(world.sent).toHaveLength(0);
+  });
+
+  it('says email_unconfirmed only for the caller\'s own unconfirmed address', async () => {
+    // An older account: never asked to confirm, so it may send, but not as its email.
+    const older = {
+      uuid: CALLER.uuid,
+      username: CALLER.username,
+      puter: {
+        ...CALLER.puter,
+        auth: { getUser: async () => ({ ...ACCOUNT, requires_email_confirmation: 0, email_confirmed: 0 }) },
+      },
+    };
+    const own = await post(loadWorker(), payload(), { user: older });
+    expect(own.status).toBe(403);
+    expect(await own.json()).toEqual({ error: 'organizer_mismatch', detail: 'email_unconfirmed' });
+
+    const other = await post(loadWorker(), withOrganizer('someone@else.example'), { user: older });
+    expect(other.status).toBe(403);
+    expect(await other.json()).toEqual({ error: 'organizer_mismatch' });
+  });
+
+  it("sends as the session's senderEmail, a team account's own address", async () => {
+    const seat = (senderEmail) => ({
+      uuid: CALLER.uuid,
+      puter: {
+        ...CALLER.puter,
+        auth: { getUser: async () => ({ ...ACCOUNT, email_confirmed: 0, senderEmail }) },
+      },
+    });
+    // Taken from whoami, not built from the username: another Puter mail domain still counts.
+    const ok = await post(loadWorker(), withOrganizer('host@puterstaging.email'), { user: seat('host@puterstaging.email') });
+    expect(ok.status).toBe(200);
+    // The body cannot claim one the session does not.
+    const forged = await post(loadWorker(), withOrganizer('other@puterstaging.email'), { user: seat('host@puterstaging.email') });
+    expect(forged.status).toBe(403);
   });
 
   it("sets Reply-To to the caller's <username>@puter.email, whatever the request says", async () => {
@@ -1054,10 +1090,10 @@ describe('email worker: replies (the /replies fallback for mail-received invitat
   const postReply = (world, body = replyPayload(), user = world.caller) =>
     world.worker.call('POST', '/replies', { json: body, user });
 
-  it('reports version 13 from /health', async () => {
+  it('reports version 14 from /health', async () => {
     const world = loadWorker();
     const res = await world.worker.call('GET', '/health');
-    expect((await res.json())).toMatchObject({ ok: true, version: '13' });
+    expect((await res.json())).toMatchObject({ ok: true, version: '14' });
   });
 
   it('composes and sends a reply to the organizer, with no links anywhere', async () => {
