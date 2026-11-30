@@ -21,7 +21,7 @@ import {
 import { IgesWriter, asciiOnly, igesReal, writeIges } from '../src/formats/iges/write';
 import { IgesError, parseIges, tokenize } from '../src/formats/iges/parse';
 import { convertIges, curveEnd, curveStart } from '../src/formats/iges/convert';
-import { circle, extrude, rect, req, revolve, sketch } from './helpers';
+import { circle, extrude, polygon, rect, req, revolve, sketch } from './helpers';
 
 beforeAll(async () => {
   setOc(await init());
@@ -396,8 +396,27 @@ describe('IGES with the geometry kernel', () => {
     const r = await importIges(text(exportIges([{ shape: hollow }], 'Hollow')), 'Hollow');
     expect(r.solids).toBe(1);
     expect(volume(await readStep(r.step))).toBeCloseTo(8000 - 1000, 6);
+    // A cube floating in the hollow is a solid of its own again.
+    const core = new oc.BRepPrimAPI_MakeBox(new oc.gp_Pnt(8, 8, 8), 4, 4, 4);
+    const both = await importIges(text(exportIges([{ shape: hollow }, { shape: { wrapped: core.Shape() } as Sh }], 'Nested')), 'Nested');
+    expect(both.solids).toBe(2);
+    const solids = subShapes(await readStep(both.step), 'solid').map(volume).sort((a, b) => a - b);
+    expect(solids[0]).toBeCloseTo(64, 6);
+    expect(solids[1]).toBeCloseTo(7000, 6);
     inner.delete();
     cutter.delete();
+    core.delete();
+  });
+
+  it('reads a solid in the notch of another (inside its box, outside its material) as a solid of its own', async () => {
+    const u = await built([sketch('S1', polygon([[0, 0], [30, 0], [30, 30], [20, 30], [20, 10], [10, 10], [10, 30], [0, 30]])), extrude('E1', 'S1', 10)]);
+    const block = await built([sketch('S1', rect(12, 12, 18, 28)), extrude('E1', 'S1', 10)]);
+    const items = [u, block].map((b) => ({ shape: b.currentShapes().body! }));
+    const r = await importIges(text(exportIges(items, 'Notch')), 'Notch');
+    expect(r.solids).toBe(2);
+    const solids = subShapes(await readStep(r.step), 'solid').map(volume).sort((a, b) => a - b);
+    expect(solids[0]).toBeCloseTo(6 * 16 * 10, 6);
+    expect(solids[1]).toBeCloseTo((900 - 200) * 10, 6);
   });
 
   it('leaves out faces with no area rather than reading them as surfaces or solids of their own', async () => {

@@ -552,7 +552,7 @@ function solidOf(shell: Sh): Sh | null {
  * faces were written as loose surfaces, with nothing saying which side is
  * material), and a shell inside a hollow is a solid again.
  */
-function nestSolids(solids: Sh[]): Sh[] {
+function nestSolids(solids: Sh[], tol: number): Sh[] {
   if (solids.length < 2) return solids;
   const items = solids.map((s) => ({ s, v: volumeOf(s), box: bbox(s) })).sort((a, b) => b.v - a.v);
   const inside = (a: typeof items[number]['box'], b: typeof items[number]['box']) =>
@@ -562,20 +562,73 @@ function nestSolids(solids: Sh[]): Sh[] {
     // The smallest larger shell around it.
     for (let j = i - 1; j >= 0; j--) {
       if (!inside(items[i].box, items[j].box)) continue;
-      let shared = 0;
-      try { shared = volumeOf(common(items[j].s, items[i].s)); } catch { shared = 0; }
-      if (shared > items[i].v * 0.999) { parent[i] = j; break; }
+      let within = enclosed(items[i].s, items[j].s, tol);
+      if (within === null) {
+        let shared = 0;
+        try { shared = volumeOf(common(items[j].s, items[i].s)); } catch { shared = 0; }
+        within = shared > items[i].v * 0.999;
+      }
+      if (within) { parent[i] = j; break; }
     }
   }
   const depth = (i: number): number => (parent[i] < 0 ? 0 : 1 + depth(parent[i]));
   const out: Sh[] = [];
   items.forEach((it, i) => {
     if (depth(i) % 2) return;
-    let body = it.s;
-    items.forEach((h, k) => { if (parent[k] === i) body = cut(body, h.s); });
-    out.push(body);
+    const holes = items.filter((_, k) => parent[k] === i);
+    out.push(holes.length ? hollowed(it.s, it.v, holes) : it.s);
   });
   return out;
+}
+
+/** Whether a point (a vertex) is inside or on a solid: the distance between them is zero then. */
+function holds(solid: Sh, point: Sh, tol: number): boolean {
+  const oc = getOc();
+  const ext = new oc.BRepExtrema_DistShapeShape();
+  const progress = new oc.Message_ProgressRange();
+  try {
+    ext.LoadS1(solid.wrapped);
+    ext.LoadS2(point.wrapped);
+    ext.Perform(progress);
+    return ext.IsDone() && ext.Value() <= tol;
+  } finally {
+    ext.delete();
+    progress.delete();
+  }
+}
+
+/**
+ * Whether one closed shell lies inside another, from some of its vertices
+ * (closed shells of one model do not cross); null when it has none.
+ */
+function enclosed(inner: Sh, outer: Sh, tol: number): boolean | null {
+  const vs = subShapes(inner, 'vertex');
+  if (!vs.length) return null;
+  const n = Math.min(vs.length, 8);
+  for (let k = 0; k < n; k++) if (!holds(outer, vs[Math.floor((k * vs.length) / n)], tol)) return false;
+  return true;
+}
+
+/**
+ * A solid with hollows: its shell, and each hollow's shell turned inwards (no
+ * boolean, which is slow on spline surfaces and loses accuracy there).
+ */
+function hollowed(solid: Sh, volume: number, holes: { s: Sh; v: number }[]): Sh {
+  const oc = getOc();
+  const want = volume - holes.reduce((s, h) => s + h.v, 0);
+  const mk = new oc.BRepBuilderAPI_MakeSolid(oc.TopoDS.Solid(solid.wrapped));
+  try {
+    for (const h of holes) for (const sh of subShapes(h.s, 'shell')) mk.Add(oc.TopoDS.Shell(sh.wrapped.Reversed()));
+    const out = wrap(mk.Solid());
+    if (Math.abs(volumeOf(out) - want) <= 1e-6 * volume) return out;
+  } catch {
+    // Cut them out below.
+  } finally {
+    mk.delete();
+  }
+  let body = solid;
+  for (const h of holes) body = cut(body, h.s);
+  return body;
 }
 
 /**
@@ -619,7 +672,7 @@ export async function importIges(text: string, name: string): Promise<IgesImport
       if (solid) closed.push(solid);
       else { parts.push(sh); sheets++; }
     }
-    parts.unshift(...nestSolids(closed));
+    parts.unshift(...nestSolids(closed, fine));
   }
   if (!parts.length) throw new FeatureError('The IGES file contains no geometry that could be read');
   const result = parts.length === 1 ? parts[0] : compound(parts);
