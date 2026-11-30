@@ -5,7 +5,7 @@
 // meshes itself, so moving a component never needs the worker; the worker
 // keeps the current placement of every component (the scene) for what needs
 // the exact solids: measuring between components, interference, mass
-// properties, drawing projections and STEP and STL export.
+// properties, drawing projections and STEP, IGES and STL export.
 
 import * as R from 'replicad';
 import type { Vec3 } from '../math/vec';
@@ -13,6 +13,7 @@ import { add, dist, scale, sub } from '../math/vec';
 import type { Feature, Id } from '../model/types';
 import { ModelBuilder, eigenSym3 } from './build';
 import { cutOutlines, halfOf } from './drawing-section';
+import { exportIges } from './iges';
 import { type Sh, bbox, common, compound, getOc, gdir, meshShape, pnt, projectShape, subShapes, volumeOf, wrap, xyz } from './occ';
 import type { BuildResult, EdgeInfo, FaceInfo, FeatureStatus, MassProperties, MeasureResult, MeasureTarget, MeshData, ProjectionRequest, ProjectionResult } from './protocol';
 
@@ -366,6 +367,13 @@ export class AssemblyBuilder {
       strs.forEach((k, j) => oc.Interface_Static.SetCVal(k, savedC[j]));
       oc.XCAFDoc_ShapeTool.SetAutoNaming(naming);
     }
+  }
+
+  /** An IGES file with every component as a named, coloured group of its own. */
+  exportIges(name?: string): Uint8Array {
+    const list = this.shapes();
+    if (!list.length) throw new Error('There is no geometry to export');
+    return exportIges(list.map(({ i, shape }) => ({ shape, name: this.scene[i].name, color: this.scene[i].color })), name ?? 'Assembly', { groups: true });
   }
 
   /** Binary STL of all components where they are placed. */

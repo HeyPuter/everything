@@ -40,10 +40,12 @@ import {
 } from './occ';
 import { SurfaceKit, bodyEdges, type SurfaceBody, type SurfState } from './surfaces';
 import { SURFACE_TYPES, type SurfaceFeature } from '../model/surfaces';
+import { FeatureError } from './errors';
+import { readStep, stepString, writeStepShape } from './stepfile';
+import { exportIges } from './iges';
 
 export { BASE_FRAMES };
-
-export class FeatureError extends Error {}
+export { FeatureError, stepString };
 
 // STL holds closed meshes for printing: surface bodies are left out of it.
 const STL_SOLIDS_ONLY = 'STL files hold solids only, and this part has only surfaces. Thicken or knit the surfaces into a solid, or export STEP to keep them.';
@@ -1790,22 +1792,14 @@ export class ModelBuilder {
     // Surface bodies go into the file as shells beside the solid.
     const body = this.current.surfaces.length ? this.surf.allShapes(this.current) : this.current.body;
     if (!body) throw new FeatureError('There is no geometry to export');
-    const oc = getOc();
-    const writer = new oc.STEPControl_Writer();
-    oc.Interface_Static.SetIVal('write.step.schema', 5);
-    oc.Interface_Static.SetCVal('write.step.unit', 'MM');
-    const progress = new oc.Message_ProgressRange();
-    try {
-      writer.Transfer(body.wrapped, oc.STEPControl_StepModelType.STEPControl_AsIs, true, progress);
-      const done = writer.Write('/export.step');
-      if (done !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new FeatureError('STEP export failed');
-      const data: Uint8Array = oc.FS.readFile('/export.step');
-      oc.FS.unlink('/export.step');
-      return name ? namedStep(data, name) : data;
-    } finally {
-      writer.delete();
-      progress.delete();
-    }
+    return writeStepShape(body, name);
+  }
+
+  /** An IGES file of the current body (and surface bodies), named `name`. */
+  exportIges(name?: string): Uint8Array {
+    const body = this.current.surfaces.length ? this.surf.allShapes(this.current) : this.current.body;
+    if (!body) throw new FeatureError('There is no geometry to export');
+    return exportIges([{ shape: body }], name ?? 'Part');
   }
 
   /**
@@ -1941,36 +1935,6 @@ export class ModelBuilder {
 }
 
 /**
- * The writer names the product (and the file) after itself ("Open CASCADE
- * STEP translator 8.0 1"), which other CAD systems then show as the part's
- * name. Only the header and the product entity carry these strings.
- */
-function namedStep(data: Uint8Array, name: string): Uint8Array {
-  const text = new TextDecoder().decode(data);
-  const value = stepString(name);
-  const named = text
-    .replace(/'Open CASCADE STEP translator [^']*'/g, () => value)
-    .replace(/FILE_NAME\('Open CASCADE Shape Model',('[^']*'),\('Author'\)/, (_m, time: string) => `FILE_NAME(${value},${time},('')`);
-  return new TextEncoder().encode(named);
-}
-
-/** A STEP string literal: quotes and backslashes doubled, other than printable ASCII as \X2\ (UTF-16) hex. */
-export function stepString(s: string): string {
-  let out = '';
-  let wide = '';
-  const flush = () => { if (wide) { out += `\\X2\\${wide}\\X0\\`; wide = ''; } };
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c >= 0x20 && c <= 0x7e) {
-      flush();
-      out += c === 0x27 ? "''" : c === 0x5c ? '\\\\' : s[i];
-    } else if (c >= 0x20) wide += c.toString(16).toUpperCase().padStart(4, '0');
-  }
-  flush();
-  return `'${out}'`;
-}
-
-/**
  * Recently read STEP files by content. Checking an import reads the file,
  * and the build that follows reuses that shape instead of reading it again
  * (seconds for a large file).
@@ -1994,25 +1958,6 @@ export async function checkStep(text: string): Promise<string | null> {
     return null;
   } catch (e) {
     return errorText(e);
-  }
-}
-
-async function readStep(text: string): Promise<Sh> {
-  const oc = getOc();
-  const name = `/import-${Date.now()}.step`;
-  oc.FS.writeFile(name, text);
-  const reader = new oc.STEPControl_Reader();
-  const progress = new oc.Message_ProgressRange();
-  try {
-    if (reader.ReadFile(name) !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new FeatureError('The STEP file could not be read');
-    reader.TransferRoots(progress);
-    const shape = wrap(reader.OneShape());
-    if (isEmpty(shape)) throw new FeatureError('The STEP file contains no geometry');
-    return shape;
-  } finally {
-    reader.delete();
-    progress.delete();
-    try { oc.FS.unlink(name); } catch { /* already removed */ }
   }
 }
 

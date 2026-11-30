@@ -9,8 +9,9 @@ import { cloudAvailable, isMissing, puter, toMs } from './puter';
 
 export const EXT = '.parametric';
 /** Files that open as an imported body rather than as a part document. */
-export const IMPORT_EXTS = ['.step', '.stp', '.sldprt'];
+export const IMPORT_EXTS = ['.step', '.stp', '.igs', '.iges', '.sldprt'];
 export const isStepFile = (name: string) => /\.(step|stp)$/i.test(name);
+export const isIgesFile = (name: string) => /\.(igs|iges)$/i.test(name);
 export const isSolidWorksFile = (name: string) => /\.(sldprt|sldasm|slddrw)$/i.test(name);
 export const CLOUD_DIR = 'Parts';
 /** A part file's name, whatever the case of its extension. */
@@ -544,7 +545,7 @@ export function forgetRecent(location: Location) {
 export const locationLabel = (loc?: Location | null) =>
   !loc ? 'Not saved' : loc.type === 'cloud' ? loc.path.replace(/^.*\/AppData\/[^/]+\//, '') : 'This browser';
 
-/** Opens a file chosen from Puter storage: a part, or a STEP or SolidWorks file to import. */
+/** Opens a file chosen from Puter storage: a part, or a STEP, IGES or SolidWorks file to import. */
 export async function pickCloudFile(): Promise<{ blob: Blob; fileName: string; location: Location; name: string; version: FileVersion | null } | null> {
   const p = puter();
   if (!p?.ui?.showOpenFilePicker) return null;
@@ -574,6 +575,7 @@ export function acceptList(exts: string[]): string {
   for (const ext of exts) {
     if (ext === EXT || ext === '.json') types.add('application/json');
     if (isStepFile(`x${ext}`)) { types.add('model/step'); types.add('application/step'); }
+    if (isIgesFile(`x${ext}`)) { types.add('model/iges'); types.add('application/iges'); }
   }
   // iPhone and iPad pickers grey out files of types they do not know
   // (.parametric, .sldprt): there, any file can be picked and is checked after.

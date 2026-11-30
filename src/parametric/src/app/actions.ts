@@ -148,13 +148,14 @@ export function registerCommands(app: App, files: FileOps) {
     // ---- file ----
     { id: 'new', label: 'New', icon: 'new', shortcut: 'Control+N', description: 'Start a new part.', run: () => files.newPart() },
     { id: 'open', label: 'Open...', icon: 'open', shortcut: 'Ctrl+O', description: 'Open a saved part.', run: () => files.open() },
-    { id: 'openDevice', label: 'Open from Device...', icon: 'upload', description: 'Open a part file, or a STEP or SolidWorks file, from this device.', run: () => files.openFromDevice() },
+    { id: 'openDevice', label: 'Open from Device...', icon: 'upload', description: 'Open a part file, or a STEP, IGES or SolidWorks file, from this device.', run: () => files.openFromDevice() },
     { id: 'save', label: 'Save', icon: 'save', shortcut: 'Ctrl+S', description: 'Save the part.', run: () => { void files.save(); } },
     { id: 'saveAs', label: 'Save As...', icon: 'save', shortcut: 'Ctrl+Shift+S', run: () => files.saveAs() },
     { id: 'downloadPart', label: 'Download Part File', icon: 'download', description: 'Download the part file to this device.', run: () => files.exportAs('part') },
     { id: 'exportStep', label: 'Export STEP...', icon: 'export', keywords: 'stp export cad', description: 'Export the solid as a STEP file.', enabled: hasBody, run: () => files.exportAs('step') },
+    { id: 'exportIges', label: 'Export IGES...', icon: 'export', keywords: 'igs iges export cad surfaces', description: 'Export the solid as an IGES file (trimmed NURBS surfaces).', enabled: hasBody, run: () => files.exportAs('iges') },
     { id: 'exportStl', label: 'Export STL...', icon: 'export', keywords: '3d print mesh', description: 'Export the solid as an STL mesh for 3D printing.', enabled: hasBody, run: () => files.exportAs('stl') },
-    { id: 'importStep', label: 'Import...', icon: 'import', keywords: 'stp step sldprt solidworks import', description: 'Insert a STEP file or SolidWorks part as a solid body.', run: () => files.importStep() },
+    { id: 'importStep', label: 'Import...', icon: 'import', keywords: 'stp step igs iges sldprt solidworks import', description: 'Insert a STEP or IGES file, or a SolidWorks part, as a solid body.', run: () => files.importStep() },
     { id: 'rename', label: 'Rename Part...', icon: 'edit', run: () => files.rename() },
     {
       id: 'assistant', label: 'Assistant', icon: 'assistant', shortcut: 'Ctrl+J', keywords: 'ai chat copilot design help agent claude',
@@ -476,7 +477,7 @@ export function buildMenus(app: App): { label: string; items: () => MenuItem[] }
     {
       label: 'File', items: () => [
         m('new'), ...(c.get('newAssembly') ? [m('newAssembly')] : []), m('open'), m('openDevice'), { label: 'Recent', icon: 'files', submenu: () => app.recentMenu() }, sep,
-        m('save'), m('saveAs'), m('downloadPart'), sep, m('importStep'), m('exportStep'), m('exportStl'), sep, m('openDrawing'), m('drawing:pdf'), m('drawing:dxf'), sep, m('share'), m('rename'), m('properties'),
+        m('save'), m('saveAs'), m('downloadPart'), sep, m('importStep'), m('exportStep'), m('exportIges'), m('exportStl'), sep, m('openDrawing'), m('drawing:pdf'), m('drawing:dxf'), sep, m('share'), m('rename'), m('properties'),
       ],
     },
     {

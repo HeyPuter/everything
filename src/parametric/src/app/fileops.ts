@@ -6,7 +6,7 @@ import { allocateId, newDocument, serializeDocument, withUsedBlobs } from '../mo
 import type { ImportFeature, PartDocument } from '../model/types';
 import { newAssembly, parseAnyDocument } from '../model/assembly';
 import {
-  type Location, EXT, IMPORT_EXTS, clearRecovery, download, isSolidWorksFile, isStepFile, listParts, loadText, locationLabel, newLocation,
+  type Location, EXT, IMPORT_EXTS, clearRecovery, download, isIgesFile, isSolidWorksFile, isStepFile, listParts, loadText, locationLabel, newLocation,
   pickCloudFile, pickCloudSave, pickDeviceFile, claimRecovery, orphanRecoveries, removeRecovery, safeName, writeRecovery, writeRecoveryOnUnload, type FileEntry, deletePart, forgetRecent, rememberRecent,
   newLocalLocation, localPartNames, onPartDeleted, onRenamedElsewhere, recentParts, onSavedElsewhere, sameLocation, acceptList, type FileVersion, cloudEntry, cloudVersion, loadPart, partFileName, readIndexEntry, renameCloudPart, savePart, versionChanged, versionOf,
 } from '../platform/files';
@@ -200,7 +200,7 @@ export class FileOps {
     const other = files.filter((f) => !canOpen(f.name));
     if (other.length) {
       const what = other.length === 1 ? `${other[0].name} is not a file Parametric opens.` : `${other.length} of these files are not files Parametric opens.`;
-      toast({ kind: openable.length ? 'warning' : 'error', message: `${what} Choose a part (${EXT}), a STEP file (.step, .stp) or a SolidWorks part (.sldprt).`, timeout: 8000 });
+      toast({ kind: openable.length ? 'warning' : 'error', message: `${what} Choose a part (${EXT}), a STEP file (.step, .stp), an IGES file (.igs, .iges) or a SolidWorks part (.sldprt).`, timeout: 8000 });
     }
     if (!openable.length) return null;
     if (openable.length > 1) toast({ message: `Parametric opens one part at a time, so only ${openable[0].name} is opened.`, timeout: 8000 });
@@ -616,18 +616,23 @@ export class FileOps {
     const text = await blob.text();
     if (signal.aborted) return false;
     if (isStepFile(fileName)) { await this.openStep(text, fileName, signal); return false; }
+    if (isIgesFile(fileName)) {
+      const step = await this.convertIges(text, fileName);
+      if (step && !signal.aborted) await this.openStep(step, fileName, signal);
+      return false;
+    }
     return this.openPartText(text, loc, fileName.replace(/\.[^.]+$/, ''), signal, version);
   }
 
-  /** Imports a STEP or SolidWorks file as a solid feature in the current part. */
+  /** Imports a STEP, IGES or SolidWorks file as a solid feature in the current part. */
   async importStep() {
     const documentVersion = this.documentVersion;
     const file = await pickDeviceFile(acceptList(IMPORT_EXTS));
     if (!file || documentVersion !== this.documentVersion) return;
     // Any file can be picked (iPhone and iPad, or All Files): only models are imported.
-    if (!isStepFile(file.name) && !isSolidWorksFile(file.name)) {
+    if (!isStepFile(file.name) && !isIgesFile(file.name) && !isSolidWorksFile(file.name)) {
       const part = file.name.toLowerCase().endsWith(EXT);
-      toast({ kind: 'error', title: 'Import failed', message: `${file.name} is not a STEP file (.step, .stp) or a SolidWorks part (.sldprt).${part ? ' To work on a part file, open it with Open.' : ''}`, timeout: 8000 });
+      toast({ kind: 'error', title: 'Import failed', message: `${file.name} is not a STEP file (.step, .stp), an IGES file (.igs, .iges) or a SolidWorks part (.sldprt).${part ? ' To work on a part file, open it with Open.' : ''}`, timeout: 8000 });
       return;
     }
     if (tooLarge(file.size, file.name)) return;
@@ -637,7 +642,13 @@ export class FileOps {
       return;
     }
     const text = await file.text();
-    if (documentVersion === this.documentVersion) await this.importStepText(text, file.name);
+    if (documentVersion !== this.documentVersion) return;
+    if (isIgesFile(file.name)) {
+      const step = await this.convertIges(text, file.name);
+      if (step && documentVersion === this.documentVersion) await this.importStepText(step, file.name);
+      return;
+    }
+    await this.importStepText(text, file.name);
   }
 
   /** Opens a SolidWorks part as a new part whose first feature is its solid. */
@@ -646,15 +657,16 @@ export class FileOps {
     if (step && !signal.aborted) await this.openStep(step, fileName, signal);
   }
 
-  /** Opens a STEP model (or a converted SolidWorks part) as a new part whose first feature is its solid. */
+  /** Opens a STEP model (or a converted SolidWorks part or IGES model) as a new part whose first feature is its solid. */
   private async openStep(step: string, fileName: string, signal: AbortSignal) {
     const app = this.app;
     const solidWorks = isSolidWorksFile(fileName);
+    const iges = isIgesFile(fileName);
     // Checked first: a file that cannot be opened leaves the current part alone.
     if (!step.trim()) { toast({ kind: 'error', title: 'Could not open the file', message: `${fileName} is empty.` }); return; }
     const err = await app.kernel.checkImport(step).catch((e) => (e as Error).message);
     if (signal.aborted) return;
-    if (err) { toast({ kind: 'error', title: solidWorks ? 'Could not open the SolidWorks part' : 'Could not open the STEP file', message: err }); return; }
+    if (err) { toast({ kind: 'error', title: solidWorks ? 'Could not open the SolidWorks part' : iges ? 'Could not open the IGES file' : 'Could not open the STEP file', message: err }); return; }
     if (!(await this.confirmDiscard('open another part', signal)) || signal.aborted) return;
     const doc = newDocument(safeName(fileName.replace(/\.[^.]+$/, '')) || 'Part1', app.settings.defaultUnits);
     const blobId = newBlobId(doc);
@@ -683,6 +695,23 @@ export class FileOps {
     }
   }
 
+  /** Converts an IGES file to STEP in the geometry worker; null after reporting a failure. */
+  private async convertIges(text: string, fileName: string): Promise<string | null> {
+    if (!text.trim()) { toast({ kind: 'error', title: 'Could not read the IGES file', message: `${fileName} is empty.` }); return null; }
+    const done = toast({ message: `Reading ${fileName}...`, timeout: 0 });
+    try {
+      const r = await this.app.kernel.convertIges(text, fileName.replace(/\.[^.]+$/, ''));
+      const warning = igesWarning(r, fileName);
+      if (warning) toast({ kind: 'warning', message: warning, timeout: 9000 });
+      return r.step;
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not read the IGES file', message: (e as Error).message });
+      return null;
+    } finally {
+      done();
+    }
+  }
+
   async importStepText(text: string, fileName: string, signal = this.app.documentSignal) {
     const app = this.app;
     const documentVersion = this.documentVersion;
@@ -703,7 +732,7 @@ export class FileOps {
     toast({ kind: 'success', message: `Imported ${fileName}` });
   }
 
-  async exportAs(format: 'step' | 'stl' | 'part') {
+  async exportAs(format: 'step' | 'iges' | 'stl' | 'part') {
     const app = this.app;
     const documentVersion = this.documentVersion;
     const name = safeName(app.store.doc.name);
@@ -727,9 +756,9 @@ export class FileOps {
       if (!app.bbox) { toast({ kind: 'warning', message: 'There is no geometry to export yet.' }); return; }
       const data = await app.kernel.exportFile(format, Math.max(1, app.settings.quality), app.store.doc.name);
       if (documentVersion !== this.documentVersion) return;
-      const blob = new Blob([data as BlobPart], { type: format === 'step' ? 'model/step' : 'model/stl' });
+      const blob = new Blob([data as BlobPart], { type: format === 'step' ? 'model/step' : format === 'iges' ? 'model/iges' : 'model/stl' });
 
-      download(blob, `${name}.${format === 'step' ? 'step' : 'stl'}`);
+      download(blob, `${name}.${format === 'iges' ? 'igs' : format}`);
       // Surface bodies (listed after the solid's faces) are not in an STL file.
       if (format === 'stl' && app.faces.at(-1)?.body) toast({ kind: 'warning', message: 'The surface bodies are not in the STL file: STL holds solids only. Export STEP to keep them.', timeout: 9000 });
       // The file has what the model shows: say so when the rollback bar leaves features out.
@@ -982,14 +1011,23 @@ const PART_LIMIT = 200_000_000;
 /** Checked before a file is read into memory: true after reporting that it is too large. */
 function tooLarge(size: number, fileName: string): boolean {
   const step = isStepFile(fileName);
+  const iges = isIgesFile(fileName);
   const solidWorks = isSolidWorksFile(fileName);
-  if (size <= (step ? STEP_LIMIT : solidWorks ? SOLIDWORKS_LIMIT : PART_LIMIT)) return false;
-  toast({ kind: 'error', message: step ? 'This STEP file is too large to import (60 MB limit).' : solidWorks ? 'This SolidWorks file is too large to open (200 MB limit).' : 'This file is too large to open as a part (200 MB limit).' });
+  if (size <= (step || iges ? STEP_LIMIT : solidWorks ? SOLIDWORKS_LIMIT : PART_LIMIT)) return false;
+  toast({ kind: 'error', message: step ? 'This STEP file is too large to import (60 MB limit).' : iges ? 'This IGES file is too large to import (60 MB limit).' : solidWorks ? 'This SolidWorks file is too large to open (200 MB limit).' : 'This file is too large to open as a part (200 MB limit).' });
   return true;
 }
 
+/** What an IGES import left out or could not close into solids, or null when it read everything. */
+export function igesWarning(r: { skipped: number; solids: number; sheets: number }, fileName: string): string | null {
+  const notes: string[] = [];
+  if (r.skipped) notes.push(`${r.skipped} ${r.skipped === 1 ? 'surface' : 'surfaces'} of ${fileName} could not be read.`);
+  if (r.sheets) notes.push(r.solids ? `Some surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.` : `The surfaces of ${fileName} do not close into a solid, so they are imported as surfaces.`);
+  return notes.length ? notes.join(' ') : null;
+}
+
 const OPENS = [EXT, '.json', ...IMPORT_EXTS];
-/** A file Parametric opens: a part, or a STEP or SolidWorks model. */
+/** A file Parametric opens: a part, or a STEP, IGES or SolidWorks model. */
 const canOpen = (name: string) => OPENS.some((ext) => name.toLowerCase().endsWith(ext));
 const isDriveFolder = (it: PuterFSItem) => {
   const d = it as PuterFSItem & { isDirectory?: boolean; fsentry_is_dir?: boolean };

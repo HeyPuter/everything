@@ -1,11 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { openApp, waitForFeature } from './helpers';
 
-for (const format of ['step', 'stl'] as const) for (const stage of ['rebuild', 'export'] as const) test(`${format} export waiting for ${stage} is cancelled when another part opens`, async ({ page }) => {
+const COMMAND = { step: 'exportStep', iges: 'exportIges', stl: 'exportStl' } as const;
+const EXTENSION = { step: 'step', iges: 'igs', stl: 'stl' } as const;
+
+for (const format of ['step', 'iges', 'stl'] as const) for (const stage of ['rebuild', 'export'] as const) test(`${format} export waiting for ${stage} is cancelled when another part opens`, async ({ page }) => {
   const errors = await openApp(page);
   await page.getByRole('button', { name: /Mounting Bracket/ }).click();
   await waitForFeature(page, 'Fillet1');
-  await page.evaluate(async ({ format, stage }) => {
+  await page.evaluate(async ({ command, stage }) => {
     type W = { __parametric: import('../../src/app/app').App; started: boolean; releaseExport: () => void; pendingExport: Promise<void>; downloads: string[] };
     const w = window as unknown as W, app = w.__parametric;
     await app.whenBuilt();
@@ -21,8 +24,8 @@ for (const format of ['step', 'stl'] as const) for (const stage of ['rebuild', '
       const exportFile = app.kernel.exportFile.bind(app.kernel);
       app.kernel.exportFile = async (...args) => { const data = await exportFile(...args); w.started = true; await gate; return data; };
     }
-    w.pendingExport = Promise.resolve(app.commands.get(format === 'step' ? 'exportStep' : 'exportStl')!.run());
-  }, { format, stage });
+    w.pendingExport = Promise.resolve(app.commands.get(command)!.run());
+  }, { command: COMMAND[format], stage });
   await page.waitForFunction(() => (window as unknown as { started: boolean }).started);
   const downloads = await page.evaluate(async () => {
     type W = { __parametric: import('../../src/app/app').App; releaseExport: () => void; pendingExport: Promise<void>; downloads: string[] };
@@ -39,27 +42,27 @@ for (const format of ['step', 'stl'] as const) for (const stage of ['rebuild', '
   });
   expect(downloads).toEqual([]);
   const downloaded = page.waitForEvent('download');
-  await page.evaluate((format) => (window as unknown as { __parametric: import('../../src/app/app').App }).__parametric.commands.run(format === 'step' ? 'exportStep' : 'exportStl'), format);
-  expect((await downloaded).suggestedFilename()).toBe(`Replacement.${format}`);
+  await page.evaluate((command) => (window as unknown as { __parametric: import('../../src/app/app').App }).__parametric.commands.run(command), COMMAND[format]);
+  expect((await downloaded).suggestedFilename()).toBe(`Replacement.${EXTENSION[format]}`);
   expect(errors).toEqual([]);
 });
 
-for (const format of ['step', 'stl'] as const) test(`${format} export while editing a sketch has the whole part, not the rolled-back one`, async ({ page }) => {
+for (const format of ['step', 'iges', 'stl'] as const) test(`${format} export while editing a sketch has the whole part, not the rolled-back one`, async ({ page }) => {
   const errors = await openApp(page);
   await page.getByRole('button', { name: /Mounting Bracket/ }).click();
   await waitForFeature(page, 'Fillet1');
-  const exported = () => page.evaluate(async (format) => {
+  const exported = () => page.evaluate(async (command) => {
     const app = (window as unknown as { __parametric: import('../../src/app/app').App }).__parametric;
     const click = HTMLAnchorElement.prototype.click;
     let url = '';
     HTMLAnchorElement.prototype.click = function () { url = this.href; };
     try {
-      await app.commands.get(format === 'step' ? 'exportStep' : 'exportStl')!.run();
+      await app.commands.get(command)!.run();
     } finally {
       HTMLAnchorElement.prototype.click = click;
     }
     return url ? (await (await fetch(url)).arrayBuffer()).byteLength : 0;
-  }, format);
+  }, COMMAND[format]);
   const whole = await exported();
   expect(whole).toBeGreaterThan(0);
   // Sketch2 places the holes: editing it rolls the model back to before them.

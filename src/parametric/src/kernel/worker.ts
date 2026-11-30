@@ -6,6 +6,7 @@ import init from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import { solidWorksToStep } from '../formats/sldprt';
 import { ModelBuilder, checkStep, errorText, isFatal } from './build';
+import { importIges } from './iges';
 import { AssemblyBuilder, asmTransfers } from './assembly';
 import { setOc } from './occ';
 import type { BuildResult, MeshData, WorkerRequest, WorkerResponse } from './protocol';
@@ -115,12 +116,12 @@ async function handle(ev: MessageEvent<WorkerRequest>) {
         return;
       case 'export': {
         if (assembly.active && msg.format !== 'brep') {
-          const data = msg.format === 'step' ? await assembly.exportStep() : assembly.exportStl(msg.quality);
+          const data = msg.format === 'step' ? await assembly.exportStep() : msg.format === 'iges' ? assembly.exportIges(msg.name) : assembly.exportStl(msg.quality);
           reply({ id: msg.id, ok: true, result: data }, [data.buffer as ArrayBuffer]);
           return;
         }
         if (msg.format === 'brep') { reply({ id: msg.id, ok: true, result: builder.exportBrep() }); return; }
-        const data = msg.format === 'step' ? builder.exportStep(msg.name) : builder.exportStl(msg.quality);
+        const data = msg.format === 'step' ? builder.exportStep(msg.name) : msg.format === 'iges' ? builder.exportIges(msg.name) : builder.exportStl(msg.quality);
         reply({ id: msg.id, ok: true, result: data }, [data.buffer as ArrayBuffer]);
         return;
       }
@@ -147,6 +148,9 @@ async function handle(ev: MessageEvent<WorkerRequest>) {
         return;
       case 'convertSolidWorks':
         reply({ id: msg.id, ok: true, result: await solidWorksToStep(msg.data, msg.name) });
+        return;
+      case 'convertIges':
+        reply({ id: msg.id, ok: true, result: await importIges(msg.text, msg.name) });
         return;
       case 'debugFail':
         if (!import.meta.env.DEV) throw new Error('Not available');

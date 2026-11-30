@@ -357,7 +357,7 @@ const TOOLS: ToolDef[] = [
   {
     name: 'run_command',
     description: 'Run an app command the user would otherwise click: save the part, or export it (opens a save dialog for the user).',
-    parameters: obj({ command: S('Command', { enum: ['save', 'export_step', 'export_stl', 'download_part', 'export_drawing_pdf', 'export_drawing_svg'] }) }, ['command']),
+    parameters: obj({ command: S('Command', { enum: ['save', 'export_step', 'export_iges', 'export_stl', 'download_part', 'export_drawing_pdf', 'export_drawing_svg'] }) }, ['command']),
     run: async (a, k) => k.runCommand(a),
   },
 ];
@@ -1015,7 +1015,7 @@ class Toolkit {
   runCommand(a: Obj): string {
     const ui = this.host.ui;
     if (!ui) throw new ToolError('commands need the app\'s interface');
-    const map: Record<string, string> = { save: 'save', export_step: 'exportStep', export_stl: 'exportStl', download_part: 'downloadPart', export_drawing_pdf: 'drawing:pdf', export_drawing_svg: 'drawing:svg' };
+    const map: Record<string, string> = { save: 'save', export_step: 'exportStep', export_iges: 'exportIges', export_stl: 'exportStl', download_part: 'downloadPart', export_drawing_pdf: 'drawing:pdf', export_drawing_svg: 'drawing:svg' };
     const id = map[str(a.command)];
     if (!id) throw new ToolError(`command: one of ${Object.keys(map).join(', ')}`);
     if (!ui.runCommand(id)) throw new ToolError(`${a.command} is not available right now${id.startsWith('drawing:') ? ' (show the drawing first)' : id.startsWith('export') ? ' (there is no solid)' : ''}`);
