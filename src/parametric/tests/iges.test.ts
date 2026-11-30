@@ -461,6 +461,22 @@ describe('IGES with the geometry kernel', () => {
     }
   });
 
+  it('reads a part a fraction of a millimetre across with all its faces, whatever resolution its file gives', async () => {
+    // The example bracket at a thousandth of its size (60 micrometres long).
+    const b = await built(EXAMPLES[0].make().features);
+    const oc = getOc();
+    const trsf = new oc.gp_Trsf();
+    trsf.SetScale(new oc.gp_Pnt(0, 0, 0), 0.001);
+    const small = { wrapped: new oc.BRepBuilderAPI_Transform(b.currentShapes().body!.wrapped, trsf, true, false).Shape() } as Sh;
+    // A resolution of half a micrometre: about the size of its smaller edges.
+    const file = text(exportIges([{ shape: small }], 'Small')).replace(',0.000001,', ',0.000500,');
+    expect(parseIges(file).resolution).toBe(5e-4);
+    const r = await importIges(file, 'Small');
+    expect(r).toMatchObject({ solids: 1, sheets: 0, faces: subShapes(small, 'face').length });
+    expect(volume(await readStep(r.step)) / volume(small)).toBeCloseTo(1, 6);
+    trsf.delete();
+  });
+
   it('leaves out faces with no area rather than reading them as surfaces or solids of their own', async () => {
     // Shelling a smooth loft outwards leaves four sliver faces of no area where the rounds meet the top.
     const b = await built([

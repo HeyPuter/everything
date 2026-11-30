@@ -644,11 +644,13 @@ export async function importIges(text: string, name: string): Promise<IgesImport
     if (e instanceof IgesError) throw new FeatureError(e.message);
     throw e;
   }
-  const size = Math.max(model.size, 1);
-  // Sew at the file's resolution where it gives a sensible one, else 1 micrometre; a gap of
+  const size = model.size > 0 ? model.size : 1;
+  // Sew at the file's resolution where it gives a sensible one, else 0.1 micrometre; a gap of
   // up to 0.1 mm (and 0.1% of the model) is closed if the finer tolerances leave open edges.
-  const fine = Math.min(Math.max(model.resolution, 1e-4), 0.01);
+  // Neither is more than 0.1% of the model: a small part's file can give a resolution
+  // close to the size of its smaller edges, which would then be merged away.
   const coarse = Math.min(0.1, size * 1e-3);
+  const fine = Math.min(Math.max(model.resolution, 1e-4), 0.01, coarse);
   const read = await readStep(modelToStep(model, name, fine));
   const solids = subShapes(read, 'solid');
   // Faces with no area (slivers some modellers leave where blends meet) bound
