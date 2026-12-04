@@ -178,7 +178,7 @@ export function buildShell(cmds: CommandRegistry, menus: { label: string; items:
 
   const titlebar = h('header', { class: 'titlebar' },
     mobileMenu,
-    h('div', { class: 'tb-brand' }, h('img', { src: './icon-128.png', alt: '' }), h('span', { class: 'name' }, 'Parametric'), h('span', { class: 'alpha-tag', title: 'Early alpha' }, 'Alpha')),
+    h('div', { class: 'tb-brand' }, h('img', { src: './icon-128.png', alt: '' }), h('span', { class: 'name' }, 'Parametric')),
     menubar, h('span', { class: 'tb-sep hide-mobile' }), quick,
     h('div', { class: 'tb-center' }, docTitle, docState),
     h('div', { class: 'tb-right' }, h('div', { class: 'cmd-search' }, icon('search', 14), search, searchResults),

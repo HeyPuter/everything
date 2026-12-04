@@ -67,7 +67,6 @@ input, textarea, [contenteditable] { user-select: text; -webkit-user-select: tex
 .tb-brand { display: flex; align-items: center; gap: 7px; flex: none; padding-right: 4px; }
 .tb-brand img { width: 22px; height: 22px; border-radius: 5px; }
 .tb-brand .name { font-weight: 600; font-size: var(--fs-md); letter-spacing: 0.01em; }
-.tb-brand .alpha-tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); border: 1px solid var(--accent-border); border-radius: 999px; padding: 0 6px; line-height: 16px; }
 .menubar { display: flex; align-items: center; gap: 1px; flex: none; }
 .menubar > button {
   background: none; border: 0; padding: 0 9px; height: 28px; border-radius: var(--radius-sm);
@@ -619,7 +618,7 @@ a.icon-btn { text-decoration: none; }
 }
 @media (max-width: 760px) {
   :root { --titlebar-h: 46px; --status-h: 28px; }
-  .menubar, .quick .hide-mobile, .tb-right .hide-mobile, .cmd-search, .tb-brand .alpha-tag, .tb-sep.hide-mobile { display: none !important; }
+  .menubar, .quick .hide-mobile, .tb-right .hide-mobile, .cmd-search, .tb-sep.hide-mobile { display: none !important; }
   /* It would push the part name out of the title bar. */
   puter-user-menu::part(upgrade-button) { display: none; }
   .mobile-only { display: inline-grid !important; }
