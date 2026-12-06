@@ -573,11 +573,14 @@ each cause and opens the result with the editor's reader.
 - Hanword's character spacing is a share of the font size, down to minus
   half of it. A Hangul syllable has that to spare; a period, an "i" or a
   space in the same run does not, and one glyph drawn before the one in
-  front of it made the editor refuse the whole document. Where the spacing
-  is tighter than 0.15 of the size (times the width scaling), narrow
-  characters are written in runs of their own with that spacing; Hangul,
-  ideographs and full-width forms keep the full value. List labels, which
-  are narrow throughout, take the same floor.
+  front of it made the editor refuse the whole document. A character the
+  spacing is too tight for is written in a run of its own with the spacing
+  it can take, as a share of the size times the width scaling: 0.3 for
+  digits and most letters, 0.2 for a space, 0.15 for thin letters,
+  punctuation and symbols. Hangul, ideographs and full-width forms keep the
+  full value, and so does every character whose share is not reached, so
+  text that fitted keeps its width (easing all narrow characters at once
+  added a page to a report set at -17%). List labels take the 0.15 share.
 - A drawing's run inherited the width scaling of its paragraph style, which
   the editor refuses on a picture. The run now sets it back to 100%.
 - The editor's text boxes hold plain paragraphs. A numbered paragraph, a

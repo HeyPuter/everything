@@ -16,23 +16,29 @@ const endsWithParagraph = (xml) => (xml.endsWith('</w:p>') ? xml : xml + '<w:p/>
 // Hangul, ideographs and full-width forms: about as wide as the font size in every font.
 const WIDE = /[\u1100-\u11ff\u2e80-\u303f\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7fb\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/;
 /**
- * The tightest character spacing a narrow glyph takes, in Hanword units: none can be drawn before the one in front
- * of it. Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; a
- * period, an "i" or a space in the same run is narrower than that, and one such glyph moving backwards made the editor
- * refuse the whole document (it opened read-only). 0.15 of the size is under the narrowest letters of text fonts.
+ * The tightest character spacing a glyph takes, in Hanword units: none can be drawn before the one in front of it.
+ * Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; a period,
+ * an "i" or a space in the same run is narrower than that, and one such glyph moving backwards made the editor refuse
+ * the whole document (it opened read-only). The shares stay under the narrowest advances of text fonts: 0.3 of the
+ * size for digits and most letters, 0.2 for a space (0.22 in the common Korean sans fonts), 0.15 for thin letters,
+ * punctuation and symbols. Everything looser is written as it is, so text that fits keeps its width.
  */
-const narrowSpacingFloor = (c) => -0.15 * (c.size || 1000) * (c.relativeSize || 100) / 100 * Math.max(1, Math.min(600, c.scale || 100)) / 100;
-/** Text in the runs its character spacing can be written for: narrow characters apart where the spacing is too tight for them. */
-/** A list label's character shape: digits, letters and punctuation, all narrow. */
-const labelShape = (c) => c.spacing < narrowSpacingFloor(c) ? { ...c, spacing: narrowSpacingFloor(c) } : c;
+const spacingFloor = (c, share) => -share * (c.size || 1000) * (c.relativeSize || 100) / 100 * Math.max(1, Math.min(600, c.scale || 100)) / 100;
+const spacingShare = (ch) => WIDE.test(ch) ? Infinity : ch === ' ' || ch === '\u00a0' ? 0.2 : /[0-9A-Za-z]/.test(ch) && !/[iIjlftr]/.test(ch) ? 0.3 : 0.15;
+/** A list label's character shape: digits, letters and punctuation, taken at the thin share. */
+const labelShape = (c) => c.spacing < spacingFloor(c, 0.15) ? { ...c, spacing: spacingFloor(c, 0.15) } : c;
+/** Text in the runs its character spacing can be written for: characters the spacing is too tight for get the spacing they can take. */
 function spacedPieces(text, c) {
-  const floor = narrowSpacingFloor(c);
-  if (!(c.spacing < floor)) return [{ text, shape: c }];
-  const pieces = [], narrow = { ...c, spacing: floor };
+  // Nothing is narrower than the thin share allows for: the usual case, one run.
+  if (!(c.spacing < spacingFloor(c, 0.15))) return [{ text, shape: c }];
+  const pieces = [], shapes = new Map([[c.spacing, c]]);
   for (const ch of text) {
     // Tabs and line breaks stay with the text before them: spacing does not move them.
-    const last = pieces.at(-1), wide = ch === '\t' || ch === '\n' ? last?.wide ?? true : WIDE.test(ch);
-    if (last && last.wide === wide) last.text += ch; else pieces.push({ text: ch, shape: wide ? c : narrow, wide });
+    const last = pieces.at(-1), share = spacingShare(ch);
+    const spacing = ch === '\t' || ch === '\n' ? last?.spacing ?? c.spacing : share === Infinity ? c.spacing : Math.max(c.spacing, spacingFloor(c, share));
+    if (last && last.spacing === spacing) { last.text += ch; continue; }
+    if (!shapes.has(spacing)) shapes.set(spacing, { ...c, spacing });
+    pieces.push({ text: ch, shape: shapes.get(spacing), spacing });
   }
   return pieces.length ? pieces : [{ text, shape: c }];
 }

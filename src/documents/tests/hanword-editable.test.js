@@ -37,8 +37,9 @@ describe('converted Hanword text opens for editing', () => {
   it('eases very tight spacing for narrow characters only', async () => {
     const { pkg, xml, warnings } = await converted(condensed(-28, 95, '재난 안전, 2015년 i.e. 상황'));
     expectEditable(pkg);
-    // -28% of 11 pt is -62 twentieths of a point; a narrow glyph takes 0.15 of the size at 95% width: -31.
-    expect(runs(xml())).toEqual([['재난', -62], [' ', -31], ['안전', -62], [', 2015', -31], ['년', -62], [' i.e. ', -31], ['상황', -62]]);
+    // -28% of 11 pt is -62 twentieths of a point. At 95% width a space takes 0.2 of the size (-42), thin letters
+    // and punctuation 0.15 (-31); digits and other letters take 0.3 (-63), more than is asked.
+    expect(runs(xml())).toEqual([['재난', -62], [' ', -42], ['안전', -62], [',', -31], [' ', -42], ['2015년', -62], [' ', -42], ['i.', -31], ['e', -62], ['.', -31], [' ', -42], ['상황', -62]]);
     expect(warnings).toContain('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
   });
   it('keeps ordinary condensed text in one run', async () => {
@@ -46,6 +47,13 @@ describe('converted Hanword text opens for editing', () => {
     expectEditable(pkg);
     expect(runs(xml())).toEqual([['재난 안전, 2015년 i.e. 상황', -22]]);
     expect(warnings.join(' ')).not.toContain('character spacing');
+  });
+  // Easing every narrow character at once widened text that fitted: a report at -17% gained a page.
+  it('leaves spaces, digits and letters alone at a spacing they can take', async () => {
+    const { pkg, xml } = await converted(condensed(-17, 90, '재난 안전 2015년 상황, 끝.'));
+    expectEditable(pkg);
+    // -17% of 11 pt is -37; only the comma and the period (0.15 of the size at 90% width: -30) are eased.
+    expect(runs(xml())).toEqual([['재난 안전 2015년 상황', -37], [',', -30], [' 끝', -37], ['.', -30]]);
   });
 });
 
