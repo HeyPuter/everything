@@ -599,3 +599,10 @@ each cause and opens the result with the editor's reader.
   asks for one, so a single such table made the document read-only (with
   its cells touching all the same). Cell spacing is still read into the
   model but no longer written; a conversion warning reports it.
+- The editor lays out no text beside an object in a section of two or more
+  columns; one square-wrapped object there made the whole document a
+  read-only preview of unformatted text. In the body of such a section, an
+  object that follows a paragraph and takes half its column or more (with
+  its side margins) keeps its place with text above and below it; any other
+  joins the line, as a decorated initial does. Objects in table cells and
+  text boxes, and headers, footers and notes, follow their own rules.

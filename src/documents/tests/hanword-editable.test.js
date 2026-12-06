@@ -49,6 +49,46 @@ describe('converted Hanword text opens for editing', () => {
   });
 });
 
+describe('converted Hanword columns open for editing', () => {
+  // The editor lays out no text beside an object in a section of two or more columns: one square-wrapped object
+  // there made the whole document a read-only preview of unformatted text.
+  const COLUMNS = '<hp:ctrl><hp:colPr colCount="2" sameSz="1" sameGap="1000"/></hp:ctrl>';
+  const object = (width, pos, wrap = 'SQUARE') => `<hp:rect textWrap="${wrap}"><hp:sz width="${width}" height="3600"/><hp:pos treatAsChar="0" ${pos}/><hp:lineShape width="100" color="#000000"/></hp:rect>`;
+  const section = (...content) => hwpx({ sections: [`<hp:p><hp:run>${content.join('')}<hp:t>Body text</hp:t></hp:run></hp:p>`] });
+  const WARNING = 'Objects that text wraps around in multi-column sections are placed above the text or in line with it.';
+  it('puts a small wrapped object in a two-column section in line', async () => {
+    const { pkg, xml, warnings } = await converted(section(COLUMNS, object(4200, 'horzRelTo="COLUMN" vertRelTo="PARA"')));
+    expectEditable(pkg);
+    expect(xml()).toContain('<w:cols w:num="2"');
+    expect(xml()).toContain('<wp:inline ');
+    expect(xml()).not.toContain('<wp:anchor ');
+    expect(warnings).toContain(WARNING);
+  });
+  it('keeps the place of an object that takes half its column, with text above and below', async () => {
+    const { pkg, xml } = await converted(section(COLUMNS, object(14400, 'horzRelTo="COLUMN" vertRelTo="PARA" vertOffset="700"')));
+    expectEditable(pkg);
+    expect(xml()).toContain('<wp:wrapTopAndBottom/>');
+    expect(xml()).not.toContain('<wp:wrapSquare');
+    expect(xml()).toMatch(/<wp:positionV relativeFrom="paragraph"><wp:posOffset>88900<\/wp:posOffset>/);
+  });
+  it('puts a wide object placed against the page in line: text can only go above and below one that follows a paragraph', async () => {
+    const { pkg, xml } = await converted(section(COLUMNS, object(14400, 'horzRelTo="COLUMN" vertRelTo="PAPER" vertOffset="20000"')));
+    expectEditable(pkg);
+    expect(xml()).toContain('<wp:inline ');
+    expect(xml()).not.toContain('<wp:anchor ');
+  });
+  it('keeps square wrapping in a single column, and other wrapping in two', async () => {
+    const single = await converted(section(object(4200, 'horzRelTo="COLUMN" vertRelTo="PARA"')));
+    expectEditable(single.pkg);
+    expect(single.xml()).toContain('<wp:wrapSquare');
+    expect(single.warnings).not.toContain(WARNING);
+    const front = await converted(section(COLUMNS, object(4200, 'horzRelTo="COLUMN" vertRelTo="PARA"', 'IN_FRONT_OF_TEXT')));
+    expectEditable(front.pkg);
+    expect(front.xml()).toContain('<wp:wrapNone/>');
+    expect(front.warnings).not.toContain(WARNING);
+  });
+});
+
 describe('converted Hanword tables open for editing', () => {
   // The editor refuses a table with a gap between its cells; one such table made the whole document read-only.
   it('opens a table that has cell spacing', async () => {

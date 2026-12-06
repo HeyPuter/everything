@@ -213,6 +213,8 @@ export function modelToDocx(model) {
   let lineNumbering = null;
   // The section whose drawings are being written, for page geometry (columnWideSquare).
   let currentSection = null;
+  // True while the body of a section is written (not its headers, footers or notes): section columns hold only that.
+  let inBody = false;
   // Each emulated line number is a text box of a few kilobytes: a very long numbered document would swell past the output limit.
   const LINE_NUMBER_BOXES = 5000;
   let lineNumberBoxes = 0;
@@ -437,8 +439,22 @@ export function modelToDocx(model) {
     model.warnings.add('Objects that text wraps around inside table cells are placed in line with the text.');
     return { ...run, layout: null };
   }
+  /**
+   * An object that text wraps around, in a section of two or more columns. The editor lays out no text beside an
+   * object there: one such object made the whole document a read-only preview of unformatted text. An object that
+   * takes half its column or more keeps its place and text goes above and below it, where little could have stood
+   * beside it; a smaller one (a decorated initial) joins the line.
+   */
+  function columnPlacement(run) {
+    const layout = run.layout;
+    if (layout?.wrap !== 'square' || !inBody || inTextBox || currentCell() || (currentSection?.columns || 1) < 2) return run;
+    const column = frameSpan('H', 'column'), margins = layout.margins || {}, width = (Number(run.bounds?.width ?? run.width) || 0) + (margins.left || 0) + (margins.right || 0);
+    model.warnings.add('Objects that text wraps around in multi-column sections are placed above the text or in line with it.');
+    if (layout.v === 'paragraph' && column > 0 && width >= column / 2) return { ...run, layout: { ...layout, wrap: 'topAndBottom' } };
+    return { ...run, layout: null };
+  }
   function drawing(run, id, graphic) {
-    run = cellPlacement(run);
+    run = columnPlacement(cellPlacement(run));
     const cx = extent(run.width), cy = extent(run.height);
     const layout = run.layout, type = layout ? 'anchor' : 'inline', cell = currentCell();
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
@@ -987,7 +1003,9 @@ export function modelToDocx(model) {
       lineNumbering = { ...section.lineNumbers, countBy: Math.max(1, section.lineNumbers.countBy || 1), start: Math.max(1, section.lineNumbers.start || 1), previousY: undefined };
       lineNumbering.n = previous && section.lineNumbers.restart === 'continuous' ? previous.n : lineNumbering.start - 1;
     } else lineNumbering = null;
+    inBody = true;
     const blocks = blocksXml(section.blocks, 'document', 0, bodyStory);
+    inBody = false;
     const sect = sectionXml(section);
     if (i === model.sections.length - 1) {
       body.append(blocks);
