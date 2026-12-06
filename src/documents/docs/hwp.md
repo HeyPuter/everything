@@ -549,3 +549,9 @@ each cause and opens the result with the editor's reader.
   all 1,586 with an HWPX copy of the same document agree with the four-value
   reading. An object in front of the text (the usual setting) had pushed the
   text apart, and one behind the text had made the text wrap around it.
+- A binary cell's own margins count only when bit 16 of its list flags says
+  the cell sets them (HWPX `hasMargin`); otherwise the table's margins apply
+  and the four stored values are leftovers, 65535 each in some files. All
+  16,663 cells of 90 documents that also exist as HWPX agree with the flag;
+  read without it, 8,712 of them had the wrong padding, and the leftovers
+  left "no writing space" (a read-only preview).

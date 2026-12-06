@@ -71,6 +71,24 @@ describe('Hanword border styles', () => {
     const valid = new Set(['nil', 'single', 'dashed', 'dotted', 'dotDash', 'dotDotDash', 'double', 'thinThickSmallGap', 'thickThinSmallGap', 'thinThickThinSmallGap', 'wave', 'doubleWave', 'threeDEmboss', 'threeDEngrave', 'inset', 'outset']);
     for (const element of elements(doc, 'tcBorders').flatMap((b) => [...b.children])) expect(valid.has(attr(element, 'val'))).toBe(true);
   });
+  // Bit 16 of a cell's list flags says the cell sets its own margins (HWPX hasMargin). Without it the table's margins
+  // apply and the four stored values are leftovers: taken as they stood, 65535 on each side left no room to write in
+  // and the import opened as a read-only preview.
+  it('uses a binary cell\'s own margins only when the cell sets them', () => {
+    const margins = (left, right, top, bottom) => concat(u16(left), u16(right), u16(top), u16(bottom));
+    const tableCell = (col, flags, own) => concat(record(72, 2, concat(u32(1), u32(flags), u16(col), u16(0), u16(1), u16(1), u32(7200), u32(3600), own, u16(0))), paragraph('cell', { level: 2 }));
+    const table = concat(control('tbl ', new Uint8Array(20)),
+      record(77, 2, concat(u32(0), u16(1), u16(3), u16(0), margins(510, 520, 141, 142), u16(3), u16(0))),
+      tableCell(0, 1 << 16, margins(100, 200, 300, 400)), tableCell(1, 0, margins(65535, 65535, 65535, 65535)), tableCell(2, 1 << 5, margins(900, 900, 900, 900)));
+    const model = parseHwp5(hwp({ sections: [paragraph(concat(controlText(11, 'tbl '), utf16('\r')), { children: [table] })] }));
+    const read = model.sections[0].blocks[0].runs[0];
+    expect(read.padding).toEqual({ left: 510, right: 520, top: 141, bottom: 142 });
+    expect(read.cells.map((c) => c.padding)).toEqual([{ left: 100, right: 200, top: 300, bottom: 400 }, undefined, undefined]);
+    expect(read.cells.map((c) => c.align)).toEqual(['top', 'top', 'center']);
+    const doc = parse(files(model)['word/document.xml']);
+    expect(elements(doc, 'tc').map((tc) => elements(tc, 'tcMar').length)).toEqual([1, 0, 0]);
+    expect(attr(elements(elements(doc, 'tblCellMar')[0], 'left')[0], 'w')).toBe(String(Math.round(510 / 5)));
+  });
   it('reads binary long-dash, 3D and diagonal lines from border-fill records', () => {
     // Flags select a slash and a backslash; the diagonal line follows the four sides.
     const border = record(20, 1, concat(u16((1 << 2) | (1 << 5)), side(6), side(14), side(16), side(17), side(1, 0xff0000), u32(0)));

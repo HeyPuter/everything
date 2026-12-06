@@ -440,9 +440,13 @@ export function parseHwp5(bytes) {
         if (node.children.indexOf(list) < node.children.indexOf(t)) { captionOf(list, blocks); continue; }
         // Modern LIST_HEADER uses a UINT32 count; early 30/32-byte cells use UINT16.
         const lr = new Reader(list.data); lr.skip(list.data.length === 30 || list.data.length === 32 ? 2 : 4);
-        const align = ['top', 'center', 'bottom'][(lr.u32() >>> 5) & 3] || 'top';
+        const listFlags = lr.u32(), align = ['top', 'center', 'bottom'][(listFlags >>> 5) & 3] || 'top';
         if (lr.remaining < 24) { captionOf(list, blocks); continue; }
+        // A cell's own margins count only when bit 16 says it sets them (HWPX hasMargin); otherwise the table's do, and
+        // the stored four values are leftovers, 65535 each in some files. Taken as they stood, half the cells of
+        // sampled files got the wrong padding, and the leftovers left no room to write in.
         const cell = { col: lr.u16(), row: lr.u16(), colSpan: lr.u16(), rowSpan: lr.u16(), width: lr.u32(), height: lr.u32(), padding: margins(lr), align, blocks };
+        if (!(listFlags & 0x10000)) cell.padding = undefined;
         cell.border = lr.remaining >= 2 ? borders[lr.u16()] : border;
         if (cell.border?.pictureFill) cell.pictureFill = backgroundPicture({ id: cell.border.pictureFill }, cell.width, cell.height) || undefined;
         table.cells.push(cell);
