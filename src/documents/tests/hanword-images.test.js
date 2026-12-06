@@ -91,6 +91,17 @@ describe('Hanword picture fidelity', () => {
     expect(first(model).crop).toEqual({ l: 25000, t: 10000, r: 25000, b: 10000 }); expect(first(model).adjustments).toMatchObject({ brightness: 20, contrast: -30, effect: 'GRAY_SCALE', transparency: 128 / 255 });
     expect(first(model).line).toMatchObject({ color: '123456', width: 100, style: 'DASH' });
   });
+  // Hanword writes four wrapping values. Read by the published six-value list, an object in front of the text
+  // (3, the usual one) became top-and-bottom wrapping and one behind the text (2) made the text wrap around it.
+  it.each([
+    [0, 'square', false], [1, 'topAndBottom', false], [2, 'none', true], [3, 'none', false],
+  ])('reads binary text wrapping %i as %s', (value, wrap, behind) => {
+    const ctrl = record(71, 1, concat(Buffer.from('gso ').reverse(), u32(value << 21), u32(0), u32(0), u32(7200), u32(3600), u32(0), new Uint8Array(8)));
+    const pic = record(85, 2, concat(new Uint8Array(71), u16(1)));
+    const model = parseHwp5(hwp({ compressed: false, sections: [paragraph(controlText(11, 'gso '), { children: [concat(ctrl, pic)] })], infoExtra: [record(18, 1, concat(u16(1), u16(1), string('png')))], streams: { 'BinData/BIN0001.png': png() } }));
+    expect(first(model).layout).toMatchObject({ wrap, behind });
+    expect([...model.warnings].join(' ')).not.toContain('Contour wrapping');
+  });
   it('retains binary picture wrap sides, stacking and overlap flags', () => {
     const flags = 2 << 24 | 16384;
     const ctrl = record(71, 1, concat(Buffer.from('gso ').reverse(), u32(flags), u32(0), u32(0), u32(7200), u32(3600), u32(42), new Uint8Array(8)));

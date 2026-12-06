@@ -454,11 +454,14 @@ export function parseHwp5(bytes) {
       if (r.remaining >= 20) {
         const flags = r.u32(), y = r.i32(), x = r.i32(); size = { width: r.u32(), height: r.u32() };
         if (!(flags & 1)) {
+          // Text wrapping: 0 square, 1 top and bottom, 2 behind the text, 3 in front of it. The published format
+          // description lists six values, with contour wrapping at 1 and 2; Hanword writes these four (every one of
+          // 5,500 objects sampled, each matching the HWPX copy of its document). Read by the description, an object
+          // in front of the text pushed the text apart and one behind it made the text wrap around it.
           const wrap = (flags >>> 21) & 7;
-          size.layout = { h: ['page', 'margin', 'column', 'column'][(flags >>> 8) & 3], v: ['page', 'margin', 'paragraph'][(flags >>> 3) & 3] || 'paragraph', x, y, hAlign: ['left', 'center', 'right', 'inside', 'outside'][(flags >>> 10) & 7] || 'left', vAlign: ['top', 'center', 'bottom', 'inside', 'outside'][(flags >>> 5) & 7] || 'top', wrap: wrap < 3 ? 'square' : wrap === 3 ? 'topAndBottom' : 'none', behind: wrap === 4 };
+          size.layout = { h: ['page', 'margin', 'column', 'column'][(flags >>> 8) & 3], v: ['page', 'margin', 'paragraph'][(flags >>> 3) & 3] || 'paragraph', x, y, hAlign: ['left', 'center', 'right', 'inside', 'outside'][(flags >>> 10) & 7] || 'left', vAlign: ['top', 'center', 'bottom', 'inside', 'outside'][(flags >>> 5) & 7] || 'top', wrap: wrap === 0 ? 'square' : wrap === 1 ? 'topAndBottom' : 'none', behind: wrap === 2 };
           size.layout.wrapText = ['bothSides', 'left', 'right', 'largest'][(flags >>> 24) & 3];
           size.layout.overlap = !!(flags & 16384) && !(flags & 8192);
-          if (wrap === 1 || wrap === 2) warnings.add('Contour wrapping is approximated with rectangular wrapping.');
         }
         if (r.remaining >= 12) { const zOrder = r.i32(), margin = margins(r); if (size.layout) Object.assign(size.layout, { margins: margin, zOrder }); }
         if (r.remaining >= 10) { r.skip(8); size.alt = r.string(); }

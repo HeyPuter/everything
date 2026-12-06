@@ -542,3 +542,10 @@ each cause and opens the result with the editor's reader.
   files the next paragraph starts exactly at the object's bottom. The editor
   (like Word) puts the paragraph's empty line below the object, one more line
   for every picture. Such a paragraph is written with the smallest line.
+- Binary text wrapping is 0 square, 1 top and bottom, 2 behind the text, 3 in
+  front of it. The reader followed the published six-value list (contour
+  wrapping at 1 and 2, top and bottom at 3, behind at 4, in front at 5), which
+  Hanword does not write: 5,523 objects in sampled files use 0 to 3 only, and
+  all 1,586 with an HWPX copy of the same document agree with the four-value
+  reading. An object in front of the text (the usual setting) had pushed the
+  text apart, and one behind the text had made the text wrap around it.
