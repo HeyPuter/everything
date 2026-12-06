@@ -263,6 +263,17 @@ describe('Hanword section and table fidelity', () => {
     expect(elements(doc, 'posOffset').map((p) => Number(p.textContent) / 127)).toEqual([29853 + (9294 - 9000) / 2, 27951 + (7098 - 3000) / 2]);
     expect(elements(doc, 'extent')[0].getAttribute('cx')).toBe(String(9000 * 127));
   });
+  // An object dragged through itself stores a negative current size (seen as -17717 beside a header of 17717).
+  it('takes the magnitude of a negative binary object size', () => {
+    const i32 = (value) => u32(value >>> 0);
+    const component = concat(Buffer.from('$rec').reverse(), new Uint8Array(12), u32(79380), u32(46260), i32(-17717), i32(-9266), u32(0), u16(0), new Uint8Array(8), u16(0), new Uint8Array(48), u32(0), u32(100), u32(1), [0], u32(0));
+    const header = concat(u32(1), new Uint8Array(8), u32(17717), u32(9266));
+    const model = parseHwp5(hwp({ sections: [paragraph(controlText(11, 'gso '), { children: [concat(ctrl('gso ', header), record(76, 2, component), record(79, 3, concat([0], new Uint8Array(32))))] })] }));
+    const shape = model.sections[0].blocks[0].runs.find((r) => r.kind === 'shape');
+    expect([shape.width, shape.height, shape.flipH, shape.flipV]).toEqual([17717, 9266, false, false]);
+    const doc = parse(xmlFiles(model)['word/document.xml']);
+    expect([elements(doc, 'extent')[0].getAttribute('cx'), elements(doc, 'extent')[0].getAttribute('cy')]).toEqual([String(17717 * 127), String(9266 * 127)]);
+  });
   it('uses intrinsic raster size for binary cropping even when the picture is resized', () => {
     const png = pngImage(400, 200);
     const picture = concat(ctrl('gso ', concat(u32(1), new Uint8Array(8), u32(7200), u32(3600))), record(85, 2, concat(new Uint8Array(44), u32(7500), u32(1500), u32(22500), u32(13500), new Uint8Array(11), u16(1))));
@@ -327,12 +338,15 @@ describe('Hanword section and table fidelity', () => {
   });
   it('preserves table padding inheritance, minimum heights and vertical cell text', () => {
     const table = '<hp:tbl rowCnt="1" colCnt="1" cellSpacing="100" pageBreak="NONE"><hp:inMargin left="500" right="500" top="200" bottom="200"/><hp:tr><hp:tc hasMargin="0"><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="12000" height="3000"/><hp:cellMargin left="0"/><hp:subList textDirection="VERTICAL">' + ptext('cell') + '</hp:subList></hp:tc></hp:tr></hp:tbl>';
-    const doc = parse(xmlFiles(parseHwpx(hwpx({ sections: [content(table)] })))['word/document.xml']);
+    const model = parseHwpx(hwpx({ sections: [content(table)] })), doc = parse(xmlFiles(model)['word/document.xml']);
     expect(elements(doc, 'tcMar')).toHaveLength(0);
     // The cell is 3000 units (600 twips) tall with its 200-unit top and bottom margins, which a DOCX row adds itself.
     expect(attr(elements(doc, 'trHeight')[0], 'val')).toBe('520');
     expect(attr(elements(doc, 'trHeight')[0], 'hRule')).toBe('atLeast');
-    expect(attr(elements(doc, 'tblCellSpacing')[0], 'w')).toBe('20');
+    // The editor draws no gap between cells and opens a table that asks for one read-only: it is read and reported, not written.
+    expect(model.sections[0].blocks.flatMap((b) => b.runs || [b]).find((r) => r.kind === 'table').cellSpacing).toBe(100);
+    expect(elements(doc, 'tblCellSpacing')).toHaveLength(0);
+    expect([...model.warnings]).toContain('Spacing between table cells is not kept; the cells touch.');
     expect(attr(elements(doc, 'textDirection')[0], 'val')).toBe('tbRl');
     expect(elements(doc, 'cantSplit')).toHaveLength(1);
   });

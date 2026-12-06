@@ -49,6 +49,18 @@ describe('converted Hanword text opens for editing', () => {
   });
 });
 
+describe('converted Hanword tables open for editing', () => {
+  // The editor refuses a table with a gap between its cells; one such table made the whole document read-only.
+  it('opens a table that has cell spacing', async () => {
+    const table = '<hp:tbl rowCnt="1" colCnt="2" cellSpacing="198" borderFillIDRef="0">' + [0, 1].map((col) => `<hp:tc><hp:cellAddr colAddr="${col}" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="9000" height="1500"/><hp:subList><hp:p><hp:run><hp:t>cell ${col}</hp:t></hp:run></hp:p></hp:subList></hp:tc>`).join('').replace(/^/, '<hp:tr>') + '</hp:tr></hp:tbl>';
+    const { pkg, xml, warnings } = await converted(hwpx({ sections: [`<hp:p><hp:run>${table}</hp:run></hp:p>`] }));
+    expectEditable(pkg);
+    expect(xml()).not.toContain('tblCellSpacing');
+    expect(xml().match(/<w:tc>/g)).toHaveLength(2);
+    expect(warnings).toContain('Spacing between table cells is not kept; the cells touch.');
+  });
+});
+
 describe('converted Hanword text boxes open for editing', () => {
   // The editor's text boxes hold plain paragraphs: no list paragraphs, bookmarks, paragraph borders or shading, and no
   // tab stops that a tab character uses. Any one of them made the whole document a read-only preview.

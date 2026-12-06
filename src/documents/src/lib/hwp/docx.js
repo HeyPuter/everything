@@ -807,10 +807,13 @@ export function modelToDocx(model) {
       for (const x of missing) widths[x] = Math.max(1, ((c.width || 7200 * c.colSpan) - known) / missing.length); }
     const total = widths.reduce((a, b) => a + (b || 7200), 0);
     const out = new XmlBuffer();
+    // The editor draws no gap between cells and refuses a table that asks for one (the document opened read-only,
+    // its cells touching all the same). The table is written without it.
+    if (table.cellSpacing > 0) model.warnings.add('Spacing between table cells is not kept; the cells touch.');
     // Hanword places captions on a chosen side; DOCX has no side captions, so top/left go before the table and the rest after.
     const captionFirst = table.caption && (table.captionSide === 'TOP' || table.captionSide === 'LEFT');
     if (captionFirst) out.append(blocksXml(table.caption, owner, depth));
-    out.append(`<w:tbl><w:tblPr><w:tblW w:w="${bounded(twips(total), 1)}" w:type="dxa"/>${['left', 'center', 'right'].includes(table.align) ? val('jc', table.align) : ''}${table.cellSpacing ? `<w:tblCellSpacing w:w="${Math.max(0, twips(table.cellSpacing))}" w:type="dxa"/>` : ''}${borderXml(table.border, 'tblBorders')}${shadeXml(table.border)}<w:tblLayout w:type="fixed"/>${marginXml(table.padding, 'tblCellMar')}</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${bounded(Math.max(1, twips(w || 7200)), 1)}"/>`).join('')}</w:tblGrid>`);
+    out.append(`<w:tbl><w:tblPr><w:tblW w:w="${bounded(twips(total), 1)}" w:type="dxa"/>${['left', 'center', 'right'].includes(table.align) ? val('jc', table.align) : ''}${borderXml(table.border, 'tblBorders')}${shadeXml(table.border)}<w:tblLayout w:type="fixed"/>${marginXml(table.padding, 'tblCellMar')}</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${bounded(Math.max(1, twips(w || 7200)), 1)}"/>`).join('')}</w:tblGrid>`);
     let headerCount = table.repeatHeader ? 1 : 0;
     while (headerCount && headerCount < rows && starts[headerCount].length && starts[headerCount].every((c) => c.header)) headerCount++;
     // A partial vertical merge cannot repeat as a header row. Decorative HWP frames often

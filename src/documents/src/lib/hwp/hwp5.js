@@ -479,7 +479,10 @@ export function parseHwp5(bytes) {
           if (n.tag === 76 && n.data.length >= 48) {
             const sr = new Reader(n.data), shapeId = ctrlId(n.data); sr.skip(ctrlId(n.data, 4) === shapeId ? 8 : 4); sr.skip(12);
             // The angle is a signed 16-bit value: a shape turned 36 degrees counterclockwise stores -36, not 65500.
-            const initialWidth = sr.u32(), initialHeight = sr.u32(), width = sr.u32(), height = sr.u32(), flags = sr.u32(), rotation = (sr.u16() << 16) >> 16; sr.skip(8);
+            // The current size is signed: Hanword stores a negative width or height for an object dragged through itself
+            // (its header keeps the positive size). Read unsigned, such a picture came out 2,300 inches wide and the
+            // editor refused the document. Mirroring stays with the flip flags.
+            const initialWidth = sr.u32(), initialHeight = sr.u32(), width = Math.abs(sr.i32()), height = Math.abs(sr.i32()), flags = sr.u32(), rotation = (sr.u16() << 16) >> 16; sr.skip(8);
             const count = sr.u16(), matrix = drawingMatrix(sr, count);
             const properties = { ...size, width: width || initialWidth || size.width, height: height || initialHeight || size.height, rotation, flipH: !!(flags & 1), flipV: !!(flags & 2) };
             // A turned object is placed by the box around it, the size in its object header; its own size is the

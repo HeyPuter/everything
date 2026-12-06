@@ -589,3 +589,13 @@ each cause and opens the result with the editor's reader.
   paragraph style) and clears the tab stops of a paragraph that has a tab
   or a bar tab, so the default tab spacing applies. Each is reported as a
   conversion warning. Dormant tab stops stay as written.
+- The current size in a binary shape component is signed. Hanword stores a
+  negative width or height for an object that was dragged through itself,
+  while the object header keeps the positive size (-17717 beside 17717 in
+  a real notice). Read unsigned, the picture came out about 2,300 inches
+  wide and the editor refused the document. The reader takes the magnitude;
+  mirroring stays with the flip flags.
+- The editor draws no gap between table cells and refuses a table that
+  asks for one, so a single such table made the document read-only (with
+  its cells touching all the same). Cell spacing is still read into the
+  model but no longer written; a conversion warning reports it.
