@@ -17,28 +17,44 @@ const endsWithParagraph = (xml) => (xml.endsWith('</w:p>') ? xml : xml + '<w:p/>
 const WIDE = /[\u1100-\u11ff\u2e80-\u303f\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7fb\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/;
 /**
  * The tightest character spacing a glyph takes, in Hanword units: none can be drawn before the one in front of it.
- * Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; a period,
- * an "i" or a space in the same run is narrower than that, and one such glyph moving backwards made the editor refuse
- * the whole document (it opened read-only). The shares stay under the narrowest advances of text fonts: 0.3 of the
- * size for digits and most letters, 0.2 for a space (0.22 in the common Korean sans fonts), 0.15 for thin letters,
- * punctuation and symbols. Everything looser is written as it is, so text that fits keeps its width.
+ * Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; an
+ * apostrophe, a period or a space in the same run is narrower than that, and one such glyph moving backwards made
+ * the editor refuse the whole document (it opened read-only). Each share stays under the narrowest advance of its
+ * characters in text fonts: 0.3 of the size for digits, most letters, brackets and symbols (a third or more), 0.2
+ * for a space, the thin letters and the small punctuation (0.22 or more), 0.15 for apostrophes and the bar (0.18).
+ * Everything looser is written as it is: text that fits keeps its width, and its runs stay whole (splitting at every
+ * comma grew a report's XML by 42%).
  */
 const spacingFloor = (c, share) => -share * (c.size || 1000) * (c.relativeSize || 100) / 100 * Math.max(1, Math.min(600, c.scale || 100)) / 100;
-const spacingShare = (ch) => WIDE.test(ch) ? Infinity : ch === ' ' || ch === '\u00a0' ? 0.2 : /[0-9A-Za-z]/.test(ch) && !/[iIjlftr]/.test(ch) ? 0.3 : 0.15;
+// The share of each ASCII character from the space on.
+const ASCII_SHARES = Array.from({ length: 96 }, (_, i) => { const ch = String.fromCharCode(32 + i); return "'|".includes(ch) ? 0.15 : ' .,:;!/\\[]iIjlftr'.includes(ch) ? 0.2 : 0.3; });
+/** The share of the font size a character can give up: Infinity for the wide ones. */
+function spacingShare(ch) {
+  const code = ch.charCodeAt(0);
+  if (code < 0x80) return code >= 0x20 ? ASCII_SHARES[code - 0x20] : 0.15;
+  if (code >= 0x1100 && WIDE.test(ch)) return Infinity;
+  // Curly single quotes are as thin as the straight one, and combining and zero-width marks thinner still; accented
+  // letters, the middle dot and the other marks up to the general punctuation take the small share.
+  if (code < 0x2060) return (code >= 0x2018 && code <= 0x201b) || (code >= 0x0300 && code <= 0x036f) || (code >= 0x200b && code <= 0x200f) ? 0.15 : 0.2;
+  // Arrows, shapes, enclosed numbers and the like are half the size or more.
+  return 0.3;
+}
 /** A list label's character shape: digits, letters and punctuation, taken at the thin share. */
 const labelShape = (c) => c.spacing < spacingFloor(c, 0.15) ? { ...c, spacing: spacingFloor(c, 0.15) } : c;
 /** Text in the runs its character spacing can be written for: characters the spacing is too tight for get the spacing they can take. */
 function spacedPieces(text, c) {
-  // Nothing is narrower than the thin share allows for: the usual case, one run.
-  if (!(c.spacing < spacingFloor(c, 0.15))) return [{ text, shape: c }];
-  const pieces = [], shapes = new Map([[c.spacing, c]]);
+  // Nothing is narrower than the thin share allows for: the usual case, one run, and no walk through the text.
+  if (!(c.spacing < 0) || !(c.spacing < spacingFloor(c, 0.15))) return [{ text, shape: c }];
+  const values = { 0.15: spacingFloor(c, 0.15), 0.2: Math.max(c.spacing, spacingFloor(c, 0.2)), 0.3: Math.max(c.spacing, spacingFloor(c, 0.3)) }, shapes = new Map([[c.spacing, c]]);
+  const pieces = [];
+  let last = null;
   for (const ch of text) {
     // Tabs and line breaks stay with the text before them: spacing does not move them.
-    const last = pieces.at(-1), share = spacingShare(ch);
-    const spacing = ch === '\t' || ch === '\n' ? last?.spacing ?? c.spacing : share === Infinity ? c.spacing : Math.max(c.spacing, spacingFloor(c, share));
+    const share = ch === '\t' || ch === '\n' ? null : spacingShare(ch);
+    const spacing = share === null ? last?.spacing ?? c.spacing : share === Infinity ? c.spacing : values[share];
     if (last && last.spacing === spacing) { last.text += ch; continue; }
     if (!shapes.has(spacing)) shapes.set(spacing, { ...c, spacing });
-    pieces.push({ text: ch, shape: shapes.get(spacing), spacing });
+    pieces.push(last = { text: ch, shape: shapes.get(spacing), spacing });
   }
   return pieces.length ? pieces : [{ text, shape: c }];
 }
@@ -755,7 +771,10 @@ export function modelToDocx(model) {
       const content = (text) => joinXml(text.split(/([\t\n])/), (s) => s === '\t' ? '<w:tab/>' : s === '\n' ? '<w:br/>' : `<w:${tag} xml:space="preserve">${xml(s)}</w:${tag}>`);
       const pieces = spacedPieces(String(r.text || ''), shape);
       if (pieces.length > 1 || pieces[0].shape !== shape) model.warnings.add('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
-      return wrap(joinXml(pieces, (piece) => `<w:r>${runProperties(piece.shape)}${content(piece.text)}</w:r>`), r);
+      if (pieces.length === 1) return wrap(`<w:r>${runProperties(pieces[0].shape)}${content(pieces[0].text)}</w:r>`, r);
+      // The pieces of a run share two or three shapes: each is written out once.
+      const written = new Map(), properties = (piece) => written.get(piece.shape) ?? written.set(piece.shape, runProperties(piece.shape)).get(piece.shape);
+      return wrap(joinXml(pieces, (piece) => `<w:r>${properties(piece)}${content(piece.text)}</w:r>`), r);
     });
   }
   function blocksXml(blocks, owner, depth = 0, state = null) {

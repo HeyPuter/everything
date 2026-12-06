@@ -35,11 +35,11 @@ describe('converted Hanword text opens for editing', () => {
   });
   const runs = (xml) => [...xml.matchAll(/<w:r><w:rPr>(.*?)<\/w:rPr><w:t [^>]*>(.*?)<\/w:t><\/w:r>/g)].map(([, properties, text]) => [text, Number(/<w:spacing w:val="(-?\d+)"/.exec(properties)[1])]);
   it('eases very tight spacing for narrow characters only', async () => {
-    const { pkg, xml, warnings } = await converted(condensed(-28, 95, '재난 안전, 2015년 i.e. 상황'));
+    const { pkg, xml, warnings } = await converted(condensed(-28, 95, '재난 안전, 2015년 i.e. |상황|'));
     expectEditable(pkg);
-    // -28% of 11 pt is -62 twentieths of a point. At 95% width a space takes 0.2 of the size (-42), thin letters
-    // and punctuation 0.15 (-31); digits and other letters take 0.3 (-63), more than is asked.
-    expect(runs(xml())).toEqual([['재난', -62], [' ', -42], ['안전', -62], [',', -31], [' ', -42], ['2015년', -62], [' ', -42], ['i.', -31], ['e', -62], ['.', -31], [' ', -42], ['상황', -62]]);
+    // -28% of 11 pt is -62 twentieths of a point. At 95% width a space, a thin letter or small punctuation takes 0.2
+    // of the size (-42) and a bar 0.15 (-31); digits and other letters take 0.3 (-63), more than is asked.
+    expect(runs(xml())).toEqual([['재난', -62], [' ', -42], ['안전', -62], [', ', -42], ['2015년', -62], [' i.', -42], ['e', -62], ['. ', -42], ['|', -31], ['상황', -62], ['|', -31]]);
     expect(warnings).toContain('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
   });
   it('keeps ordinary condensed text in one run', async () => {
@@ -48,12 +48,18 @@ describe('converted Hanword text opens for editing', () => {
     expect(runs(xml())).toEqual([['재난 안전, 2015년 i.e. 상황', -22]]);
     expect(warnings.join(' ')).not.toContain('character spacing');
   });
-  // Easing every narrow character at once widened text that fitted: a report at -17% gained a page.
-  it('leaves spaces, digits and letters alone at a spacing they can take', async () => {
-    const { pkg, xml } = await converted(condensed(-17, 90, '재난 안전 2015년 상황, 끝.'));
+  // Easing every narrow character at once widened text that fitted (a report at -17% gained a page), and a run cut
+  // at every comma grew its XML by 42%.
+  it('leaves spaces, digits, letters and punctuation alone at a spacing they can take', async () => {
+    const { pkg, xml } = await converted(condensed(-17, 90, '재난 안전 2015년 (file) 상황, 끝.|'));
     expectEditable(pkg);
-    // -17% of 11 pt is -37; only the comma and the period (0.15 of the size at 90% width: -30) are eased.
-    expect(runs(xml())).toEqual([['재난 안전 2015년 상황', -37], [',', -30], [' 끝', -37], ['.', -30]]);
+    // -17% of 11 pt is -37; only the bar (0.15 of the size at 90% width: -30) is eased.
+    expect(runs(xml())).toEqual([['재난 안전 2015년 (file) 상황, 끝.', -37], ['|', -30]]);
+  });
+  it('treats Hangul jamo, ideographs and full-width forms as wide, and symbols as half-wide', async () => {
+    const { xml } = await converted(condensed(-40, 100, '\u1100\u1161한字（→①'));
+    // -40% of 11 pt is -88; the arrow and the circled digit take 0.3 of the size (-66).
+    expect(runs(xml())).toEqual([['\u1100\u1161한字（', -88], ['→①', -66]]);
   });
 });
 
