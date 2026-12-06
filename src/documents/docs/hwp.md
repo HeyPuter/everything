@@ -512,3 +512,15 @@ each cause and opens the result with the editor's reader.
   off only on an object text does not wrap around, so a wrapped object with the
   setting off (two hwpxlib regression documents) opened the whole file
   read-only, without the object. `layoutInCell` is now always on.
+- An aligned object's offset is measured from its aligned place: in from the
+  right or bottom edge, and from the centered position. Hancom's own PDF of an
+  object "5000 from the right, 6500 from the bottom" of the page area (an rhwp
+  regression sample) ends 5000 units before the right margin and 6500 above
+  the bottom one. Both readers kept the alignment and the offset, but the
+  writer took any offset as measured from the left or top edge, so such objects
+  landed at the opposite corner. DOCX has an alignment or an offset, never
+  both: the writer now computes the offset from the frame (paper, text area,
+  column or table cell) and the object's size. The three samples match the
+  reference within a pixel. A paragraph has no height to align against, so a
+  paragraph-relative object always takes its offset from the paragraph top.
+  `tests/hanword-placement.test.js` covers each frame.

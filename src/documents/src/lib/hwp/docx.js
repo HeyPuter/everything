@@ -335,6 +335,40 @@ export function modelToDocx(model) {
     return `<a:ln w="${Math.max(0, Math.min(20116800, Math.round((line.width || 0) * 127)))}">${line.style === 'NONE' || !line.width ? '<a:noFill/>' : `<a:solidFill><a:srgbClr val="${xml(line.color || '000000')}">${opacity < 100000 ? `<a:alpha val="${opacity}"/>` : ''}</a:srgbClr></a:solidFill>`}${dash ? `<a:prstDash val="${dash}"/>` : ''}</a:ln>`;
   }
   /**
+   * The extent of the frame an anchored object is placed against, in Hanword units: the paper, the text area between
+   * the margins, or the text column. Null where it is not known here (a paragraph's height, columns of unequal width).
+   */
+  function frameSpan(axis, base) {
+    const p = currentSection?.page || DEFAULT_PAGE;
+    if (axis === 'V') return base === 'page' ? p.height : base === 'margin' ? p.height - (p.top || 0) - (p.bottom || 0) : null;
+    const text = p.width - (p.left || 0) - (p.right || 0) - (p.gutter || 0);
+    if (base === 'page') return p.width;
+    if (base === 'margin') return text;
+    // Inside a table cell, the cell's writing width is the column.
+    if (cellSpans.length) return cellSpans.at(-1);
+    const count = currentSection?.columns || 1, sizes = currentSection?.columnSizes || [];
+    if (count === 1) return text;
+    if (sizes.length === count && sizes.every((c) => c.width > 0 && c.gap >= 0)) return null;
+    return (text - (count - 1) * Math.max(0, currentSection.columnGap ?? 3600)) / count;
+  }
+  /**
+   * Hanword measures an aligned object's offset from its aligned place: in from the right or bottom edge, and from
+   * the centered position (an object "5000 from the right" ends 5000 units before the right edge in Hancom's own
+   * render). DOCX takes an alignment or an offset from the left or top, never both, so such an object is written as
+   * the offset that puts it there. Returns { align } or { offset }, the offset in Hanword units.
+   */
+  function anchorPosition(axis, base, align, offset, size) {
+    offset = Number(offset) || 0;
+    if (!['center', 'right', 'bottom'].includes(align)) return { offset };
+    // A paragraph has no height to align against: its offset is measured from its top.
+    if (axis === 'V' && base === 'paragraph') return { offset };
+    if (!offset) return { align };
+    const span = frameSpan(axis, base);
+    // Without the frame's extent, the aligned place is the nearest that can be written.
+    if (span === null || !Number.isFinite(span) || !(size >= 0)) return { align };
+    return { offset: align === 'center' ? (span - size) / 2 + offset : span - size - offset };
+  }
+  /**
    * Top-and-bottom wrapping placed against the page or its margins, as square wrapping whose left and right distances
    * reach the edges of the text column: text has no room beside the object and goes above and below it, as with
    * top-and-bottom wrapping, in Word and in the editor alike (whose top-and-bottom wrapping follows a paragraph only;
@@ -345,8 +379,8 @@ export function modelToDocx(model) {
     if (layout?.wrap !== 'topAndBottom' || !['page', 'margin'].includes(layout.v) || (section?.columns || 1) !== 1 || !['page', 'margin', 'column'].includes(layout.h)) return null;
     const p = section?.page || DEFAULT_PAGE, left = (p.left || 0) + (p.gutter || 0), right = p.width - (p.right || 0);
     const [from, span] = layout.h === 'page' ? [0, p.width] : [left, right - left], width = Number(run.width) || 0;
-    const align = ['center', 'right'].includes(layout.hAlign) && !layout.x ? layout.hAlign : null;
-    const x = align === 'center' ? from + (span - width) / 2 : align === 'right' ? from + span - width : from + (Number(layout.x) || 0);
+    const placed = anchorPosition('H', layout.h, layout.hAlign, layout.x, width);
+    const x = placed.align === 'center' ? from + (span - width) / 2 : placed.align === 'right' ? from + span - width : from + placed.offset;
     const margins = layout.margins || {}, gap = (n) => Math.max(0, Math.round(n));
     const distances = { left: Math.max(margins.left || 0, gap(x - left)), right: Math.max(margins.right || 0, gap(right - x - width)) };
     // The editor and Word take square wrapping distances up to 22 inches (20,116,800 EMU).
@@ -357,12 +391,14 @@ export function modelToDocx(model) {
     const layout = run.layout, type = layout ? 'anchor' : 'inline';
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
     const distances = ['top', 'bottom', 'left', 'right'].map((side) => `dist${side[0].toUpperCase()}="${Math.max(0, Math.min(4294967295, Math.round(margin(side) * 127)))}"`).join(' ');
-    const position = (axis, relative, offset = 0, align) => {
-      const emu = Math.round(offset * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
+    const position = (axis, relative, offset, align, size) => {
+      // Inside and outside alignment keep their own path: they are not offsets from a fixed edge.
+      const placed = ['inside', 'outside'].includes(align) && !offset ? { align } : anchorPosition(axis, relative, align, offset, size);
+      const emu = Math.round((placed.offset || 0) * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
       if (emu !== bounded) model.warnings.add('A drawing position exceeds the supported DOCX range and was limited.');
-      return `<wp:position${axis} relativeFrom="${xml(relative)}">${['center', 'right', 'bottom', 'inside', 'outside'].includes(align) && !offset ? `<wp:align>${align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;
+      return `<wp:position${axis} relativeFrom="${xml(relative)}">${placed.align ? `<wp:align>${placed.align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;
     };
-    const positioning = layout ? '<wp:simplePos x="0" y="0"/>' + position('H', layout.h, layout.x, layout.hAlign) + position('V', layout.v, layout.y, layout.vAlign) : '';
+    const positioning = layout ? '<wp:simplePos x="0" y="0"/>' + position('H', layout.h, layout.x, layout.hAlign, Number(run.width)) + position('V', layout.v, layout.y, layout.vAlign, Number(run.height)) : '';
     const wrap = !layout ? '' : layout.wrap === 'square' || wide ? `<wp:wrapSquare wrapText="${xml(wide ? 'bothSides' : layout.wrapText || 'bothSides')}"/>` : layout.wrap === 'topAndBottom' ? '<wp:wrapTopAndBottom/>' : '<wp:wrapNone/>';
     // Hanword's "allow overlap" off keeps a wrapped object from overlapping another; Word's allowOverlap (§20.4.2.3)
     // moves it aside the same way. The editor places wrapped objects where their file puts them and refused the
@@ -494,8 +530,9 @@ export function modelToDocx(model) {
       const d = r.kind === 'image' ? { ...r, ...imageDimensions(r) } : { ...r, width: extentOf(r.width, r.height), height: extentOf(r.height, r.width) };
       const layout = d.layout || {}, dx = Number(layout.x) || 0, dy = Number(layout.y) || 0;
       let x = pad('left') + dx, y = pad('top') + dy;
-      if (d.layout && !dx && layout.hAlign === 'center') x = (width - d.width) / 2;
-      if (d.layout && !dx && layout.hAlign === 'right') x = width - pad('right') - d.width;
+      // An offset on an aligned object is measured from its aligned place (see anchorPosition).
+      if (d.layout && layout.hAlign === 'center') x = (width - d.width) / 2 + dx;
+      if (d.layout && layout.hAlign === 'right') x = width - pad('right') - d.width - dx;
       if (d.layout && !dy && layout.vAlign === 'center') y = (height - d.height) / 2;
       if (d.layout && !dy && layout.vAlign === 'bottom') y = height - pad('bottom') - d.height;
       return { ...d, layout: undefined, x: base.x + x, y: base.y + y };
@@ -659,6 +696,8 @@ export function modelToDocx(model) {
     return !ending ? result : result.endsWith('</w:p>') ? result.slice(0, -6) + ending + '</w:p>' : result + `<w:p>${ending}</w:p>`;
   }
   let inTextBox = 0;
+  // The writing width of each table cell being written, innermost last, for objects placed against their column.
+  const cellSpans = [];
   /** The editor paints no diagonal cell borders; anchored lines across the cell stand in for them. */
   function withDiagonals(c, table) {
     const border = c.border || table.border, diagonals = [['tl2br', false], ['tr2bl', true]].filter(([key]) => border?.[key] && border[key].style !== 'nil');
@@ -710,9 +749,14 @@ export function modelToDocx(model) {
         out.append(`<w:tc><w:tcPr><w:tcW w:w="${bounded(twips(c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0)), 1)}" w:type="dxa"/>${c.colSpan > 1 ? val('gridSpan', c.colSpan) : ''}${c.rowSpan > 1 ? val('vMerge', continuing ? 'continue' : 'restart') : ''}${borderXml(c.border || table.border, 'tcBorders')}${shadeXml(c.border)}${marginXml(padding, 'tcMar')}${c.direction ? val('textDirection', c.direction) : ''}${val('vAlign', c.align || 'top')}</w:tcPr>`);
         // A one-point paragraph mark avoids an empty cell's font metrics
         // increasing the height of a thin decorative rule.
-        const content = continuing ? '' : gradient || pictureCell
-          ? `<w:p><w:pPr>${paragraphProperties({ line: c.height, lineType: 1 })}${runProperties({ size: 100 })}</w:pPr>${picture(gradient ? gradientPicture(c) : { ...c.pictureFill, width: c.width, height: c.height }, owner)}</w:p>`
-          : blocksXml(withDiagonals(c, table), owner, depth);
+        const inner = c.padding || table.padding || {}, cellWidth = c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
+        cellSpans.push(Math.max(0, cellWidth - (Number(inner.left) || 0) - (Number(inner.right) || 0)));
+        let content;
+        try {
+          content = continuing ? '' : gradient || pictureCell
+            ? `<w:p><w:pPr>${paragraphProperties({ line: c.height, lineType: 1 })}${runProperties({ size: 100 })}</w:pPr>${picture(gradient ? gradientPicture(c) : { ...c.pictureFill, width: c.width, height: c.height }, owner)}</w:p>`
+            : blocksXml(withDiagonals(c, table), owner, depth);
+        } finally { cellSpans.pop(); }
         out.append(content + (!content || !content.endsWith('</w:p>') ? '<w:p/>' : '') + '</w:tc>'); x += c.colSpan;
       }
       out.append('</w:tr>');
