@@ -570,3 +570,13 @@ each cause and opens the result with the editor's reader.
   so it sat up and left of its place. Both now write the object's own size,
   centered in the box, and match Hancom's render of the same document in
   both formats to the pixel.
+- Hanword's character spacing is a share of the font size, down to minus
+  half of it. A Hangul syllable has that to spare; a period, an "i" or a
+  space in the same run does not, and one glyph drawn before the one in
+  front of it made the editor refuse the whole document. Where the spacing
+  is tighter than 0.15 of the size (times the width scaling), narrow
+  characters are written in runs of their own with that spacing; Hangul,
+  ideographs and full-width forms keep the full value. List labels, which
+  are narrow throughout, take the same floor.
+- A drawing's run inherited the width scaling of its paragraph style, which
+  the editor refuses on a picture. The run now sets it back to 100%.

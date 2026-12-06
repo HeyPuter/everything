@@ -13,6 +13,30 @@ const TABLE_SEPARATOR = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line=
 /** DOCX requires every story (a cell, a text box, a note, a comment) to end with a paragraph. */
 const endsWithParagraph = (xml) => (xml.endsWith('</w:p>') ? xml : xml + '<w:p/>');
 
+// Hangul, ideographs and full-width forms: about as wide as the font size in every font.
+const WIDE = /[\u1100-\u11ff\u2e80-\u303f\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7fb\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/;
+/**
+ * The tightest character spacing a narrow glyph takes, in Hanword units: none can be drawn before the one in front
+ * of it. Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; a
+ * period, an "i" or a space in the same run is narrower than that, and one such glyph moving backwards made the editor
+ * refuse the whole document (it opened read-only). 0.15 of the size is under the narrowest letters of text fonts.
+ */
+const narrowSpacingFloor = (c) => -0.15 * (c.size || 1000) * (c.relativeSize || 100) / 100 * Math.max(1, Math.min(600, c.scale || 100)) / 100;
+/** Text in the runs its character spacing can be written for: narrow characters apart where the spacing is too tight for them. */
+/** A list label's character shape: digits, letters and punctuation, all narrow. */
+const labelShape = (c) => c.spacing < narrowSpacingFloor(c) ? { ...c, spacing: narrowSpacingFloor(c) } : c;
+function spacedPieces(text, c) {
+  const floor = narrowSpacingFloor(c);
+  if (!(c.spacing < floor)) return [{ text, shape: c }];
+  const pieces = [], narrow = { ...c, spacing: floor };
+  for (const ch of text) {
+    // Tabs and line breaks stay with the text before them: spacing does not move them.
+    const last = pieces.at(-1), wide = ch === '\t' || ch === '\n' ? last?.wide ?? true : WIDE.test(ch);
+    if (last && last.wide === wide) last.text += ch; else pieces.push({ text: ch, shape: wide ? c : narrow, wide });
+  }
+  return pieces.length ? pieces : [{ text, shape: c }];
+}
+
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -432,7 +456,9 @@ export function modelToDocx(model) {
     // Hanword places an object in a table cell against that cell, which is layoutInCell on (§20.4.2.3). Its "keep
     // within the page area" setting (flowWithText) is another matter: written as layoutInCell off, it moved an object
     // in a cell out to the page, and on a wrapped object the editor refused it (the file opened read-only).
-    return `<w:r><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
+    // A drawing's run takes the width scaling of its paragraph style, which the editor refuses on a picture (the
+    // file opened read-only); it means nothing for a drawing, so the run sets it back.
+    return `<w:r><w:rPr><w:w w:val="100"/></w:rPr><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
   }
   function shapeXml(run, owner, child = false) {
     const id = ++drawingId, cx = extent(run.width), cy = extent(run.height);
@@ -672,10 +698,11 @@ export function modelToDocx(model) {
         return wrap(`<w:r><w:${r.end ? 'endnote' : 'footnote'}Reference w:id="${id}"/></w:r>`, r);
       }
       if (r.kind !== 'text') return '';
-      const tag = textTag();
-      const content = joinXml(String(r.text || '').split(/([\t\n])/), (s) => s === '\t' ? '<w:tab/>' : s === '\n' ? '<w:br/>' : `<w:${tag} xml:space="preserve">${xml(s)}</w:${tag}>`);
-      const run = `<w:r>${runProperties({ ...(model.chars[r.char] || {}), ...r.props, ...(r.highlight ? { highlight: r.highlight } : {}) })}${content}</w:r>`;
-      return wrap(run, r);
+      const tag = textTag(), shape = { ...(model.chars[r.char] || {}), ...r.props, ...(r.highlight ? { highlight: r.highlight } : {}) };
+      const content = (text) => joinXml(text.split(/([\t\n])/), (s) => s === '\t' ? '<w:tab/>' : s === '\n' ? '<w:br/>' : `<w:${tag} xml:space="preserve">${xml(s)}</w:${tag}>`);
+      const pieces = spacedPieces(String(r.text || ''), shape);
+      if (pieces.length > 1 || pieces[0].shape !== shape) model.warnings.add('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
+      return wrap(joinXml(pieces, (piece) => `<w:r>${runProperties(piece.shape)}${content(piece.text)}</w:r>`), r);
     });
   }
   function blocksXml(blocks, owner, depth = 0, state = null) {
@@ -956,7 +983,7 @@ export function modelToDocx(model) {
     const padded = (levels) => { const out = [...levels]; while (out.length && out.length < 9) out.push({ ...out.at(-1), level: out.length }); return out; };
     for (const { id, levels } of lists.values()) numbering.append(`<w:abstractNum w:abstractNumId="${id}">${val('multiLevelType', 'multilevel')}${joinXml(padded(levels), (l) => {
       const pattern = (l.text || `^${l.level + 1}.`).replace(/\^([1-9])/g, '%$1').replace(/\^[nN]/g, (s) => Array.from({ length: l.level + 1 }, (_, i) => `%${i + 1}`).join('.') + (s === '^N' ? '.' : ''));
-      return `<w:lvl w:ilvl="${l.level}">${val('start', l.start || 1)}${val('numFmt', docxNumberFormat(l.format))}${val('lvlText', pattern)}${val('lvlJc', l.align || 'left')}${model.chars[l.char] ? runProperties(model.chars[l.char]) : ''}</w:lvl>`;
+      return `<w:lvl w:ilvl="${l.level}">${val('start', l.start || 1)}${val('numFmt', docxNumberFormat(l.format))}${val('lvlText', pattern)}${val('lvlJc', l.align || 'left')}${model.chars[l.char] ? runProperties(labelShape(model.chars[l.char])) : ''}</w:lvl>`;
     })}</w:abstractNum>`);
     for (const { id } of lists.values()) numbering.append(`<w:num w:numId="${id}">${val('abstractNumId', id)}</w:num>`);
     addPart('numbering', 'numbering', numbering.finish(), 'numbering'); rel('document', 'numbering', 'numbering.xml');

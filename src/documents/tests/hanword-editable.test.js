@@ -26,7 +26,39 @@ function expectEditable(pkg) {
 const rect = (wrap, pos, extra = '') => `<hp:rect textWrap="${wrap}"><hp:sz width="7200" height="3600"/><hp:pos treatAsChar="0" ${pos}/><hp:lineShape width="100" color="#000000"/>${extra}</hp:rect>`;
 const body = (...content) => hwpx({ sections: [`<hp:p><hp:run>${content.join('')}<hp:t>Body text</hp:t></hp:run></hp:p>`] });
 
+describe('converted Hanword text opens for editing', () => {
+  // Hanword's spacing is a share of the font size, up to half of it. A Hangul syllable has that to spare; a period,
+  // an "i" or a space does not, and one glyph drawn before the one in front of it made the editor refuse the document.
+  const condensed = (spacing, ratio, text) => hwpx({
+    header: `<hh:charPr id="0" height="1100" textColor="#000000"><hh:ratio hangul="${ratio}" latin="${ratio}"/><hh:spacing hangul="${spacing}" latin="${spacing}"/></hh:charPr><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr><hh:style id="0" name="본문" paraPrIDRef="0" charPrIDRef="0"/>`,
+    sections: [`<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>${text}</hp:t></hp:run></hp:p>`],
+  });
+  const runs = (xml) => [...xml.matchAll(/<w:r><w:rPr>(.*?)<\/w:rPr><w:t [^>]*>(.*?)<\/w:t><\/w:r>/g)].map(([, properties, text]) => [text, Number(/<w:spacing w:val="(-?\d+)"/.exec(properties)[1])]);
+  it('eases very tight spacing for narrow characters only', async () => {
+    const { pkg, xml, warnings } = await converted(condensed(-28, 95, '재난 안전, 2015년 i.e. 상황'));
+    expectEditable(pkg);
+    // -28% of 11 pt is -62 twentieths of a point; a narrow glyph takes 0.15 of the size at 95% width: -31.
+    expect(runs(xml())).toEqual([['재난', -62], [' ', -31], ['안전', -62], [', 2015', -31], ['년', -62], [' i.e. ', -31], ['상황', -62]]);
+    expect(warnings).toContain('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
+  });
+  it('keeps ordinary condensed text in one run', async () => {
+    const { pkg, xml, warnings } = await converted(condensed(-10, 95, '재난 안전, 2015년 i.e. 상황'));
+    expectEditable(pkg);
+    expect(runs(xml())).toEqual([['재난 안전, 2015년 i.e. 상황', -22]]);
+    expect(warnings.join(' ')).not.toContain('character spacing');
+  });
+});
+
 describe('converted Hanword drawings open for editing', () => {
+  // A drawing's run takes its paragraph style's width scaling, which the editor refuses on a picture.
+  it('opens an object in a paragraph whose style scales the text width', async () => {
+    const header = '<hh:charPr id="0" height="1000" textColor="#000000"><hh:ratio hangul="90" latin="90"/></hh:charPr><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr><hh:style id="0" name="본문" paraPrIDRef="0" charPrIDRef="0"/>';
+    const inline = '<hp:rect><hp:sz width="7200" height="3600"/><hp:pos treatAsChar="1"/><hp:lineShape width="100" color="#000000"/></hp:rect>';
+    const { pkg, xml } = await converted(hwpx({ header, sections: [`<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">${inline}<hp:t>Text</hp:t></hp:run></hp:p>`] }));
+    expectEditable(pkg);
+    expect(xml('word/styles.xml')).toContain('<w:w w:val="90"/>');
+    expect(xml()).toContain('<w:r><w:rPr><w:w w:val="100"/></w:rPr><w:drawing>');
+  });
   // flowWithText ("keep within the page area") was written as layoutInCell off: the editor takes that only on an
   // object text does not wrap around, so a wrapped one made the whole document a read-only preview.
   it.each([
