@@ -555,3 +555,10 @@ each cause and opens the result with the editor's reader.
   16,663 cells of 90 documents that also exist as HWPX agree with the flag;
   read without it, 8,712 of them had the wrong padding, and the leftovers
   left "no writing space" (a read-only preview).
+- Hanword's cell height takes in the cell's top and bottom margins. A DOCX
+  minimum row height does not: the editor, like Word, adds the row's largest
+  top and bottom cell margins to it. Written unchanged, every row was taller
+  by its margins (a millimeter with Hanword's defaults; four rows that measure
+  107 px in Hancom's render measured 123 px, now 109). The margins written
+  for the row's cells are taken off the minimum height. Exact heights, used
+  for artwork in merged cells, are unchanged.

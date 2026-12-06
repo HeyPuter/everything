@@ -316,11 +316,26 @@ describe('Hanword section and table fidelity', () => {
     const table = '<hp:tbl rowCnt="1" colCnt="1" cellSpacing="100" pageBreak="NONE"><hp:inMargin left="500" right="500" top="200" bottom="200"/><hp:tr><hp:tc hasMargin="0"><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="12000" height="3000"/><hp:cellMargin left="0"/><hp:subList textDirection="VERTICAL">' + ptext('cell') + '</hp:subList></hp:tc></hp:tr></hp:tbl>';
     const doc = parse(xmlFiles(parseHwpx(hwpx({ sections: [content(table)] })))['word/document.xml']);
     expect(elements(doc, 'tcMar')).toHaveLength(0);
-    expect(attr(elements(doc, 'trHeight')[0], 'val')).toBe('600');
+    // The cell is 3000 units (600 twips) tall with its 200-unit top and bottom margins, which a DOCX row adds itself.
+    expect(attr(elements(doc, 'trHeight')[0], 'val')).toBe('520');
     expect(attr(elements(doc, 'trHeight')[0], 'hRule')).toBe('atLeast');
     expect(attr(elements(doc, 'tblCellSpacing')[0], 'w')).toBe('20');
     expect(attr(elements(doc, 'textDirection')[0], 'val')).toBe('tbRl');
     expect(elements(doc, 'cantSplit')).toHaveLength(1);
+  });
+  // Hanword's cell height takes in the cell's margins; a DOCX minimum row height has the row's largest top and bottom
+  // cell margins added to it. Written unchanged, every row grew by its margins: a millimeter with Hanword's defaults.
+  it('writes a minimum row height without the margins the row adds to it', () => {
+    const tc = (col, row, height, margin = '') => `<hp:tc hasMargin="${margin ? 1 : 0}"><hp:cellAddr colAddr="${col}" rowAddr="${row}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="6000" height="${height}"/>${margin}<hp:subList>${ptext('cell')}</hp:subList></hp:tc>`;
+    const table = `<hp:tbl rowCnt="3" colCnt="2"><hp:inMargin left="510" right="510" top="140" bottom="145"/>`
+      + `<hp:tr>${tc(0, 0, 2040)}${tc(1, 0, 2040)}</hp:tr>`
+      + `<hp:tr>${tc(0, 1, 2040)}${tc(1, 1, 2040, '<hp:cellMargin left="100" right="100" top="500" bottom="20"/>')}</hp:tr>`
+      + `<hp:tr>${tc(0, 2, 250)}${tc(1, 2, 250)}</hp:tr></hp:tbl>`;
+    const doc = parse(xmlFiles(parseHwpx(hwpx({ sections: [content(table)] })))['word/document.xml']);
+    const heights = elements(doc, 'tr').map((tr) => { const height = elements(tr, 'trHeight')[0]; return height ? `${attr(height, 'hRule')}:${attr(height, 'val')}` : null; });
+    // 2040 units are 408 twips; the margins are 28 and 29 twips, and 100 above the second row's own-margin cell.
+    // The last row is no taller than its margins, so they alone set its height.
+    expect(heights).toEqual([`atLeast:${408 - 28 - 29}`, `atLeast:${408 - 100 - 29}`, null]);
   });
   it('preserves binary page number placement and restart', () => {
     const model = parseHwp5(hwp({ sections: [paragraph('body', { children: [ctrl('pgnp', concat(u32(5 << 8 | 3), u16(0), u16(45), u16(45), u16(45))), ctrl('nwno', concat(u32(0), u16(12)))] })] }));

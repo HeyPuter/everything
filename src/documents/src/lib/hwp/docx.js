@@ -773,7 +773,14 @@ export function modelToDocx(model) {
       // An inline graphic in a vertically merged cell spans the sum of the
       // source rows. Growing its first row to the whole graphic height counts
       // that height twice and can strand a decorative heading on another page.
-      out.append(`<w:tr><w:trPr>${table.cantSplit ? '<w:cantSplit/>' : ''}${height ? `<w:trHeight w:val="${bounded(twips(height), 1)}" w:hRule="${mergedArtwork ? 'exact' : 'atLeast'}"/>` : ''}${y < headerCount ? '<w:tblHeader/>' : ''}</w:trPr>`);
+      // Hanword's cell height takes in the cell's top and bottom margins. A minimum row height in DOCX does not: the
+      // row's largest top and bottom cell margins come on top of it, in the editor as in Word, which made every row
+      // taller by its margins (a millimeter with Hanword's defaults; four rows of Hancom's own render measure 107
+      // pixels where the import measured 123). The margins written for the row's cells are taken off.
+      const marginOf = (c) => !inTextBox && (decorativeGradient(c) || decorativePicture(c)) ? null : c.padding || table.padding;
+      const rowMargin = (side) => Math.max(0, ...grid[y].filter(Boolean).map((c) => twips(Math.max(0, Number(marginOf(c)?.[side]) || 0))));
+      const minimum = mergedArtwork ? twips(height) : twips(height) - rowMargin('top') - rowMargin('bottom');
+      out.append(`<w:tr><w:trPr>${table.cantSplit ? '<w:cantSplit/>' : ''}${height && minimum > 0 ? `<w:trHeight w:val="${bounded(minimum, 1)}" w:hRule="${mergedArtwork ? 'exact' : 'atLeast'}"/>` : ''}${y < headerCount ? '<w:tblHeader/>' : ''}</w:trPr>`);
       for (let x = 0; x < cols;) {
         const c = grid[y][x];
         if (!c) { out.append('<w:tc><w:p/></w:tc>'); x++; continue; }
