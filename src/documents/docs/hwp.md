@@ -580,3 +580,12 @@ each cause and opens the result with the editor's reader.
   are narrow throughout, take the same floor.
 - A drawing's run inherited the width scaling of its paragraph style, which
   the editor refuses on a picture. The run now sets it back to 100%.
+- The editor's text boxes hold plain paragraphs. A numbered paragraph, a
+  bookmark, a paragraph border or shading, or a tab stop that a tab
+  character uses inside one made the whole document a read-only preview
+  with the drawing left out. Inside a text box the converter now writes
+  every list number as text (counting on with the list), leaves bookmarks
+  out, sets paragraph borders and shading aside (also those of the
+  paragraph style) and clears the tab stops of a paragraph that has a tab
+  or a bar tab, so the default tab spacing applies. Each is reported as a
+  conversion warning. Dormant tab stops stay as written.

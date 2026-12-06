@@ -114,8 +114,14 @@ function buildParagraphProperties(p = {}, tabCache, base) {
   if (p.widow !== undefined) out += val('widowControl', p.widow ? 1 : 0);
   out += `<w:numPr>${p.numId ? val('ilvl', Math.min(8, Math.max(0, p.level || 0))) : ''}${val('numId', p.numId || 0)}</w:numPr>`;
   if (p.suppressLineNumbers) out += '<w:suppressLineNumbers/>';
-  out += borderXml(p.border, 'pBdr', p.borderOffset, visibleBorder(base?.border)) + shadeXml(p.border);
-  if (p.tabs?.length) {
+  // Inside a text box the editor draws no paragraph borders or shading and follows no tab stops of the paragraph's
+  // own: the caller asks for them, and for those of the paragraph style, to be set aside.
+  if (p.plainFrame) out += `<w:pBdr>${['top', 'left', 'bottom', 'right'].map((side) => `<w:${side} w:val="nil"/>`).join('')}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="auto"/>`;
+  else out += borderXml(p.border, 'pBdr', p.borderOffset, visibleBorder(base?.border)) + shadeXml(p.border);
+  if (p.clearTabs) {
+    const stops = [...new Set([...(p.tabs || []), ...(base?.tabs || [])].map((t) => twips(t.pos)).filter((pos) => Math.abs(pos) <= 31680))];
+    if (stops.length) out += `<w:tabs>${stops.map((pos) => `<w:tab w:val="clear" w:pos="${pos}"/>`).join('')}</w:tabs>`;
+  } else if (p.tabs?.length) {
     let tabs = tabCache.get(p.tabs);
     if (tabs === undefined) {
       const stops = p.tabs.filter((t) => Math.abs(twips(t.pos)) <= 31680);
@@ -196,8 +202,9 @@ export function modelToDocx(model) {
     // under a shallower list item, and the text levels are no longer items, so "1) 2)" under "나." would count
     // on from "가."'s items instead of starting again.
     const textAbove = levels.slice(0, level).some((l) => !NATIVE_FORMATS.has(l?.format || 'decimal'));
-    if (NATIVE_FORMATS.has(format) && !textAbove) return null;
-    model.warnings.add('Korean, circled and ideographic list numbers are written as text so the editor can show them.');
+    // Inside a text box every number is text: the editor reads no list paragraphs there (such a file opened read-only).
+    if (NATIVE_FORMATS.has(format) && !textAbove && !inTextBox) return null;
+    model.warnings.add(NATIVE_FORMATS.has(format) && !textAbove ? 'List numbers inside text boxes are written as text.' : 'Korean, circled and ideographic list numbers are written as text so the editor can show them.');
     return { text: levelLabel(levels, level, counters), char: levels[level]?.char };
   }
   // The editor paints no line numbers; each numbered line receives a small text
@@ -660,6 +667,8 @@ export function modelToDocx(model) {
       if (r.kind === 'fieldStart') {
         check(fields.length < LIMITS.depth, 'This Hanword document has too many overlapping fields.');
         const field = { ...r }; fields.push(field);
+        // The editor reads no bookmarks inside a text box (such a file opened read-only).
+        if (r.bookmark && inTextBox) { model.warnings.add('Bookmarks inside text boxes are not kept.'); return ''; }
         if (r.bookmark) { field.bookmarkId = bookmarkId++; return `<w:bookmarkStart w:id="${field.bookmarkId}" w:name="${xml(uniqueBookmark(r.bookmark))}"/>`; }
         if (r.comment) { field.commentId = comments.length; comments.push({ ...r.comment, id: field.commentId }); rel('document', 'comments', 'comments.xml'); return `<w:commentRangeStart w:id="${field.commentId}"/>`; }
         return '';
@@ -669,6 +678,7 @@ export function modelToDocx(model) {
         if (index < 0) return '';
         return closeField(fields.splice(index, 1)[0]);
       }
+      if (r.kind === 'bookmark' && inTextBox) { model.warnings.add('Bookmarks inside text boxes are not kept.'); return ''; }
       if (r.kind === 'bookmark') { const name = uniqueBookmark(r.name); if (!name) return ''; const id = bookmarkId++; return `<w:bookmarkStart w:id="${id}" w:name="${xml(name)}"/><w:bookmarkEnd w:id="${id}"/>`; }
       if (r.kind === 'revisionStart') { check(revisions.length < LIMITS.depth, 'This Hanword document has too many overlapping revisions.'); revisions.push(r); return ''; }
       if (r.kind === 'revisionEnd') { const index = revisions.findLastIndex((v) => v.id === r.id); if (index >= 0) revisions.splice(index, 1); return ''; }
@@ -721,6 +731,8 @@ export function modelToDocx(model) {
       if (owner === 'document' && depth === 0) current.push(...lineNumberRuns(b, props));
       const marker = props.numId ? listMarker(props, Math.min(8, Math.max(0, props.level || 0))) : null;
       if (marker) { props = { ...props, numId: 0 }; current.push({ kind: 'text', text: marker.text + ' ', char: model.chars[marker.char] ? marker.char : b.char }); }
+      // A list whose definition is missing has no number to write as text; in a text box it cannot stay a list either.
+      else if (props.numId && inTextBox) props = { ...props, numId: 0 };
       const flush = (force = false) => { if (!current.length && !force) return;
         // The paragraph mark's formatting sets an empty paragraph's height; a paragraph with content takes its height from its runs.
         const empty = !current.some((r) => ['text', 'image', 'shape', 'group', 'equation', 'field', 'note', 'ruby'].includes(r.kind));
@@ -729,7 +741,13 @@ export function modelToDocx(model) {
         // layouts Hanword recorded). The editor puts that line below the object, one more line for every picture,
         // so the line is written as small as it goes.
         const band = !inTextBox && !currentCell() && !flows(current) && current.some((r) => anchored(r) && r.layout.wrap === 'topAndBottom' && r.layout.v === 'paragraph');
-        const own = band ? { ...props, line: 100, lineType: 1 } : props;
+        let own = band ? { ...props, line: 100, lineType: 1 } : props;
+        if (inTextBox) {
+          const framed = (border) => visibleBorder(border) || !!border?.fill, stops = [...(props.tabs || []), ...(styleBase?.tabs || [])];
+          if (framed(props.border) || framed(styleBase?.border)) { own = { ...own, plainFrame: true }; model.warnings.add('Paragraph borders and shading inside text boxes are not drawn.'); }
+          // Tab stops a tab character would use, and bar tabs, which draw a rule on their own.
+          if (stops.length && (stops.some((t) => t.align === 'bar') || current.some((r) => r.kind === 'text' && String(r.text || '').includes('\t')))) { own = { ...own, clearTabs: true }; model.warnings.add('Tab stops inside text boxes use the default spacing.'); }
+        }
         // Text after an inline table or nested blocks continues the same Hanword paragraph: no second number or outline entry for it.
         result.append(`<w:p><w:pPr>${base}${paragraphProperties(first ? { ...own, pageBreak: b.pageBreak || props.pageBreak } : { ...own, numId: 0, heading: 0, pageBreak: false }, styleBase)}${band ? runProperties({ size: 100 }) : empty && b.char !== undefined ? runProperties(model.chars[b.char]) : ''}</w:pPr>${first && b.columnBreak ? '<w:r><w:br w:type="column"/></w:r>' : ''}${runsXml(current, owner, state)}</w:p>`);
         first = false; current = []; endedWithTable = false;

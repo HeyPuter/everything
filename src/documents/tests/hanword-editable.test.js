@@ -49,6 +49,73 @@ describe('converted Hanword text opens for editing', () => {
   });
 });
 
+describe('converted Hanword text boxes open for editing', () => {
+  // The editor's text boxes hold plain paragraphs: no list paragraphs, bookmarks, paragraph borders or shading, and no
+  // tab stops that a tab character uses. Any one of them made the whole document a read-only preview.
+  const HEADER = '<hh:charPr id="0" height="1000" textColor="#000000"/>'
+    + '<hh:borderFill id="1"><hh:leftBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:rightBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:topBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:bottomBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:fillBrush><hh:winBrush faceColor="#FFFF00"/></hh:fillBrush></hh:borderFill>'
+    + '<hh:tabPr id="0"/><hh:tabPr id="1"><hh:tabItem pos="8000" type="RIGHT" leader="DOT"/></hh:tabPr>'
+    + '<hh:numbering id="1" start="1"><hh:paraHead start="1" level="1" numFormat="DIGIT">^1.</hh:paraHead></hh:numbering>'
+    + '<hh:paraPr id="0" tabPrIDRef="0"/><hh:paraPr id="1" tabPrIDRef="0"><hh:heading type="NUMBER" idRef="1" level="0"/></hh:paraPr>'
+    + '<hh:paraPr id="2" tabPrIDRef="0"><hh:border borderFillIDRef="1"/></hh:paraPr><hh:paraPr id="3" tabPrIDRef="1"/>'
+    + '<hh:style id="0" name="본문" paraPrIDRef="0" charPrIDRef="0"/><hh:style id="1" name="틀" paraPrIDRef="2" charPrIDRef="0"/>';
+  const p = (para, inner, style = 0) => `<hp:p paraPrIDRef="${para}" styleIDRef="${style}"><hp:run charPrIDRef="0">${inner}</hp:run></hp:p>`;
+  const box = (...paragraphs) => `<hp:rect textWrap="IN_FRONT_OF_TEXT"><hp:sz width="20000" height="9000"/><hp:pos treatAsChar="0" horzRelTo="COLUMN" vertRelTo="PARA"/><hp:lineShape width="100" color="#000000"/><hp:drawText><hp:subList>${paragraphs.join('')}</hp:subList></hp:drawText></hp:rect>`;
+  const open = (...content) => converted(hwpx({ header: HEADER, sections: [content.map((c) => p(0, c)).join('')] }));
+  const boxed = (xml) => /<w:txbxContent>(.*?)<\/w:txbxContent>/.exec(xml)[1];
+
+  it('writes list numbers in a text box as text, counting on with the list', async () => {
+    const { pkg, xml, warnings } = await open(box(p(1, '<hp:t>one</hp:t>'), p(1, '<hp:t>two</hp:t>')), '<hp:t>body</hp:t>');
+    expectEditable(pkg);
+    expect([...boxed(xml()).matchAll(/<w:t [^>]*>(.*?)<\/w:t>/g)].map((m) => m[1])).toEqual(['1. ', 'one', '2. ', 'two']);
+    expect(boxed(xml())).not.toMatch(/<w:numId w:val="[1-9]/);
+    expect(warnings).toContain('List numbers inside text boxes are written as text.');
+  });
+  it('keeps a body list a list', async () => {
+    const { pkg, xml, warnings } = await converted(hwpx({ header: HEADER, sections: [p(1, '<hp:t>one</hp:t>') + p(1, '<hp:t>two</hp:t>')] }));
+    expectEditable(pkg);
+    expect(xml()).toMatch(/<w:numId w:val="[1-9]/);
+    expect(warnings.join(' ')).not.toContain('inside text boxes');
+  });
+  it.each([
+    ['its own border and shading', p(2, '<hp:t>framed</hp:t>')],
+    ['a style with a border and shading', p(0, '<hp:t>framed</hp:t>', 1)],
+  ])('leaves out the frame of a text box paragraph with %s', async (_, paragraph) => {
+    const { pkg, xml, warnings } = await open(box(paragraph), '<hp:t>body</hp:t>');
+    expectEditable(pkg);
+    expect(boxed(xml())).toContain('<w:shd w:val="clear" w:color="auto" w:fill="auto"/>');
+    expect(boxed(xml())).not.toContain('FFFF00');
+    expect(warnings).toContain('Paragraph borders and shading inside text boxes are not drawn.');
+  });
+  it('keeps the border and shading of a body paragraph', async () => {
+    const { pkg, xml } = await converted(hwpx({ header: HEADER, sections: [p(2, '<hp:t>framed</hp:t>')] }));
+    expectEditable(pkg);
+    expect(xml()).toMatch(/<w:shd w:val="clear" w:fill="FFFF00"\/>/i);
+  });
+  it('sets aside the tab stops a tab in a text box would use, and keeps unused ones', async () => {
+    const used = await open(box(p(3, '<hp:t>name<hp:tab/>12</hp:t>')), '<hp:t>body</hp:t>');
+    expectEditable(used.pkg);
+    expect(boxed(used.xml())).toContain('<w:tabs><w:tab w:val="clear" w:pos="800"/></w:tabs>');
+    expect(used.warnings).toContain('Tab stops inside text boxes use the default spacing.');
+    const unused = await open(box(p(3, '<hp:t>no tab</hp:t>')), '<hp:t>body</hp:t>');
+    expectEditable(unused.pkg);
+    expect(boxed(unused.xml())).toContain('<w:tab w:val="right" w:pos="800" w:leader="dot"/>');
+  });
+  it('leaves a bookmark out of a text box', async () => {
+    const { pkg, xml, warnings } = await open(box(p(0, '<hp:ctrl><hp:bookmark name="mark"/></hp:ctrl><hp:t>marked</hp:t>')), '<hp:ctrl><hp:bookmark name="kept"/></hp:ctrl><hp:t>body</hp:t>');
+    expectEditable(pkg);
+    expect(xml().match(/<w:bookmarkStart /g)).toHaveLength(1);
+    expect(warnings).toContain('Bookmarks inside text boxes are not kept.');
+  });
+  it('opens a document whose link points at a bookmark in a text box', async () => {
+    const link = '<hp:ctrl><hp:fieldBegin type="HYPERLINK" id="1"><hp:parameters><hp:stringParam name="Command">#mark</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>go</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="1"/></hp:ctrl>';
+    const { pkg, xml } = await open(link, box(p(0, '<hp:ctrl><hp:bookmark name="mark"/></hp:ctrl><hp:t>marked</hp:t>')));
+    expectEditable(pkg);
+    expect(xml()).toContain('>go</w:t>');
+    expect(xml()).not.toContain('<w:bookmarkStart ');
+  });
+});
+
 describe('converted Hanword drawings open for editing', () => {
   // A drawing's run takes its paragraph style's width scaling, which the editor refuses on a picture.
   it('opens an object in a paragraph whose style scales the text width', async () => {
