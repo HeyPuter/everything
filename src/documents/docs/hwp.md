@@ -524,3 +524,7 @@ each cause and opens the result with the editor's reader.
   reference within a pixel. A paragraph has no height to align against, so a
   paragraph-relative object always takes its offset from the paragraph top.
   `tests/hanword-placement.test.js` covers each frame.
+- Inside and outside alignment (the binding side and the outer side of a page)
+  has no editable form in the editor: a file using it opened as a read-only
+  preview (pyhwp `aligns.hwp`). It is written as left and right, top and
+  bottom — what it means on a right-hand page — with a conversion note.

@@ -359,6 +359,13 @@ export function modelToDocx(model) {
    */
   function anchorPosition(axis, base, align, offset, size) {
     offset = Number(offset) || 0;
+    // Inside and outside are the binding side and the outer side: left and right on a right-hand page, which is every
+    // page of a document that is not printed on both sides. The editor reads no inside or outside alignment (such a
+    // file opened read-only), and an offset from either edge has no DOCX form at all.
+    if (align === 'inside' || align === 'outside') {
+      model.warnings.add('Objects aligned to the inside or outside of the page are placed at its left or right.');
+      align = axis === 'H' ? (align === 'inside' ? 'left' : 'right') : (align === 'inside' ? 'top' : 'bottom');
+    }
     if (!['center', 'right', 'bottom'].includes(align)) return { offset };
     // A paragraph has no height to align against: its offset is measured from its top.
     if (axis === 'V' && base === 'paragraph') return { offset };
@@ -392,8 +399,7 @@ export function modelToDocx(model) {
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
     const distances = ['top', 'bottom', 'left', 'right'].map((side) => `dist${side[0].toUpperCase()}="${Math.max(0, Math.min(4294967295, Math.round(margin(side) * 127)))}"`).join(' ');
     const position = (axis, relative, offset, align, size) => {
-      // Inside and outside alignment keep their own path: they are not offsets from a fixed edge.
-      const placed = ['inside', 'outside'].includes(align) && !offset ? { align } : anchorPosition(axis, relative, align, offset, size);
+      const placed = anchorPosition(axis, relative, align, offset, size);
       const emu = Math.round((placed.offset || 0) * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
       if (emu !== bounded) model.warnings.add('A drawing position exceeds the supported DOCX range and was limited.');
       return `<wp:position${axis} relativeFrom="${xml(relative)}">${placed.align ? `<wp:align>${placed.align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;

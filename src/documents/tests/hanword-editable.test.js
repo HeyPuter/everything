@@ -39,4 +39,17 @@ describe('converted Hanword drawings open for editing', () => {
     expectEditable(pkg);
     expect(xml()).toContain('layoutInCell="1"');
   });
+  // The editor reads left, center and right alignment only: inside and outside (the binding side and the outer side)
+  // made the document a read-only preview. They are left and right on a right-hand page.
+  it.each([
+    ['INSIDE', 'left', 0], ['OUTSIDE', 'right', 0], ['INSIDE', null, 3000], ['OUTSIDE', null, 3000],
+  ])('opens an object aligned to the %s of the page', async (align, expected, offset) => {
+    const { pkg, xml, warnings } = await converted(body(rect('TOP_AND_BOTTOM', `horzRelTo="PAGE" horzAlign="${align}" horzOffset="${offset}" vertRelTo="PAGE" vertOffset="2000"`)));
+    expectEditable(pkg);
+    const position = /<wp:positionH relativeFrom="margin">(.*?)<\/wp:positionH>/.exec(xml())[1];
+    // The default page leaves 42520 units between its margins; the object is 7200 wide.
+    if (expected === 'right') expect(position).toBe('<wp:align>right</wp:align>');
+    else expect(position).toBe(`<wp:posOffset>${(align === 'INSIDE' ? offset : 42520 - 7200 - offset) * 127}</wp:posOffset>`);
+    expect(warnings).toContain('Objects aligned to the inside or outside of the page are placed at its left or right.');
+  });
 });
