@@ -70,7 +70,7 @@ describe('Hanword picture fidelity', () => {
   it('retains links, alt text, wrap side, overlap, stacking, flips and bounded rotation', () => {
     const model = parseHwpx(imageHwpx(picture('<hp:sz width="7200" height="3600"/><hp:pos treatAsChar="0" allowOverlap="0" flowWithText="0"/><hp:rotationInfo angle="-90"/><hp:flip horizontal="1"/><hp:shapeComment>한글 &amp; photo</hp:shapeComment>', 'href="https://example.com/image" textWrap="SQUARE" textFlow="LEFT_ONLY" zOrder="42"')));
     const d = doc(model), anchor = elements(d, 'anchor')[0];
-    expect(anchor.getAttribute('relativeHeight')).toBe('42'); expect(anchor.getAttribute('allowOverlap')).toBe('1'); expect(anchor.getAttribute('layoutInCell')).toBe('0');
+    expect(anchor.getAttribute('relativeHeight')).toBe('42'); expect(anchor.getAttribute('allowOverlap')).toBe('1'); expect(anchor.getAttribute('layoutInCell')).toBe('1');
     expect(elements(d, 'wrapSquare')[0].getAttribute('wrapText')).toBe('left'); expect(elements(d, 'docPr')[0].getAttribute('descr')).toBe('한글 & photo');
     expect(elements(d, 'xfrm')[0].getAttribute('rot')).toBe('16200000'); expect(elements(d, 'xfrm')[0].getAttribute('flipH')).toBe('1'); expect(elements(d, 'hyperlink')).toHaveLength(1);
     // "Allow overlap" off is kept for an object text does not wrap around, which the editor reads; a wrapped one is

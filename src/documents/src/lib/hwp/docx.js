@@ -368,7 +368,10 @@ export function modelToDocx(model) {
     // moves it aside the same way. The editor places wrapped objects where their file puts them and refused the
     // setting off for them (the file opened read-only); kept for objects text does not wrap around, which it reads.
     const overlap = layout?.overlap === false && layout.wrap === 'none' ? 0 : 1;
-    return `<w:r><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="${layout.inCell === false ? 0 : 1}" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
+    // Hanword places an object in a table cell against that cell, which is layoutInCell on (§20.4.2.3). Its "keep
+    // within the page area" setting (flowWithText) is another matter: written as layoutInCell off, it moved an object
+    // in a cell out to the page, and on a wrapped object the editor refused it (the file opened read-only).
+    return `<w:r><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
   }
   function shapeXml(run, owner, child = false) {
     const id = ++drawingId, cx = extent(run.width), cy = extent(run.height);
@@ -663,7 +666,7 @@ export function modelToDocx(model) {
     if (inTextBox) { model.warnings.add('Diagonal cell borders inside a text box are not drawn.'); return c.blocks; }
     const padding = c.padding || table.padding || {};
     const lines = diagonals.map(([key, flipV]) => ({ kind: 'shape', shape: 'line', width: c.width, height: c.height, fill: null, flipV, line: lineFromBorder(border[key]), blocks: [],
-      layout: { h: 'column', v: 'paragraph', x: -(Number(padding.left) || 0), y: -(Number(padding.top) || 0), hAlign: 'left', vAlign: 'top', wrap: 'none', overlap: true, inCell: true, zOrder: 0 } }));
+      layout: { h: 'column', v: 'paragraph', x: -(Number(padding.left) || 0), y: -(Number(padding.top) || 0), hAlign: 'left', vAlign: 'top', wrap: 'none', overlap: true, zOrder: 0 } }));
     model.warnings.add('Diagonal cell borders are drawn as lines anchored in the cell.');
     const [first, ...rest] = c.blocks;
     return first?.kind === 'p' ? [{ ...first, runs: [...lines, ...first.runs] }, ...rest] : [{ kind: 'p', props: { line: 1, lineType: 1 }, runs: lines }, ...c.blocks];

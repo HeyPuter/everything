@@ -495,3 +495,20 @@ picture), pyhwp's tab and text box fixtures, `basicsReport.hwp`, and the
 7 MB disaster-report HWPX (108 pages, 492 shapes, 110 tables). Pagination
 still differs from Hanword; the tests in `tests/hanword-parity.test.js`
 cover the new mappings with independently generated fixtures.
+
+## Editable-copy follow-up (December 2026)
+
+A converted file is meant to be an editable copy, but the editor opens a DOCX
+outside its editing subset as a read-only preview, and that preview leaves out
+what it could not read. The public corpus (hwplib, hwpxlib, pyhwp, hwp.js and
+the ksconv government samples, 130 unprotected files) was imported through the
+app in headless Chrome and every read-only opening traced to the converter
+output that caused it. `tests/hanword-editable.test.js` converts a document for
+each cause and opens the result with the editor's reader.
+
+- Hanword's "keep within the page area" setting (`flowWithText`) was written as
+  `layoutInCell` off. They are different settings: Hanword places an object in
+  a table cell against that cell either way. The editor takes `layoutInCell`
+  off only on an object text does not wrap around, so a wrapped object with the
+  setting off (two hwpxlib regression documents) opened the whole file
+  read-only, without the object. `layoutInCell` is now always on.
