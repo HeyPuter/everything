@@ -48,6 +48,26 @@ describe('Hanword object placement', () => {
     const doc = documentOf(body(cell));
     expect(positions(doc)).toEqual([[`column:${20000 - 500 - 500 - 6000 - 1000}`, 'paragraph:0']]);
   });
+  // Hanword makes a paragraph that holds only a top-and-bottom object as tall as the object: the next paragraph starts
+  // at the object's bottom in the layouts it records. A full empty line below every picture pushed pages apart.
+  const lineOf = (paragraph) => { const spacing = elements(paragraph, 'spacing')[0]; return spacing ? `${spacing.getAttribute('w:lineRule')}:${spacing.getAttribute('w:line')}` : null; };
+  const anchorParagraph = (doc) => elements(doc, 'p').find((p) => elements(p, 'anchor').length && !elements(p, 'txbxContent').length);
+  it('gives a paragraph holding only a top-and-bottom object no line of its own', () => {
+    const doc = documentOf([`<hp:p><hp:run>${SECTION}</hp:run></hp:p><hp:p><hp:run>${rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'TOP_AND_BOTTOM')}</hp:run></hp:p><hp:p><hp:run><hp:t>After</hp:t></hp:run></hp:p>`]);
+    const paragraph = anchorParagraph(doc);
+    expect(lineOf(paragraph)).toBe('exact:20');
+    expect(elements(elements(paragraph, 'pPr')[0], 'sz')[0].getAttribute('w:val')).toBe('2');
+    expect(elements(paragraph, 'wrapTopAndBottom')).toHaveLength(1);
+  });
+  it.each([
+    ['text beside the object', rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'TOP_AND_BOTTOM') + '<hp:t>Caption</hp:t>'],
+    ['square wrapping', rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'SQUARE')],
+    ['an object in front of the text', rect('horzRelTo="COLUMN" vertRelTo="PARA"')],
+    ['an object placed on the page', rect('horzRelTo="PAGE" vertRelTo="PAGE" vertOffset="3000"', 'TOP_AND_BOTTOM')],
+  ])('keeps the line of a paragraph with %s', (_, content) => {
+    const doc = documentOf([`<hp:p><hp:run>${SECTION}</hp:run></hp:p><hp:p><hp:run>${content}</hp:run></hp:p>`]);
+    expect(lineOf(anchorParagraph(doc))).not.toBe('exact:20');
+  });
   it('keeps a page-wide band beside a top-and-bottom object offset from the right margin', () => {
     const doc = documentOf(body(rect('horzRelTo="PAGE" horzAlign="RIGHT" horzOffset="5000" vertRelTo="PAGE" vertOffset="2000"', 'TOP_AND_BOTTOM')));
     const anchor = elements(doc, 'anchor')[0];

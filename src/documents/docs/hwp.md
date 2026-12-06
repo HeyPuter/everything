@@ -537,3 +537,8 @@ each cause and opens the result with the editor's reader.
   becomes the offset it stands for). Beside text, a table or an object in
   line, it joins the line instead so nothing is hidden under it, with a
   conversion note. `noori.hwp` renders the same as before and is editable.
+- A paragraph that holds only an object with top-and-bottom wrapping is as
+  tall as the object in Hanword: in 130 of 154 layouts recorded in sampled
+  files the next paragraph starts exactly at the object's bottom. The editor
+  (like Word) puts the paragraph's empty line below the object, one more line
+  for every picture. Such a paragraph is written with the smallest line.

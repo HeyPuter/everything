@@ -693,8 +693,14 @@ export function modelToDocx(model) {
       const flush = (force = false) => { if (!current.length && !force) return;
         // The paragraph mark's formatting sets an empty paragraph's height; a paragraph with content takes its height from its runs.
         const empty = !current.some((r) => ['text', 'image', 'shape', 'group', 'equation', 'field', 'note', 'ruby'].includes(r.kind));
+        // A paragraph holding nothing but an object with top-and-bottom wrapping is as tall as the object in Hanword:
+        // its empty line takes no room of its own (the next paragraph starts at the object's bottom in 130 of 154
+        // layouts Hanword recorded). The editor puts that line below the object, one more line for every picture,
+        // so the line is written as small as it goes.
+        const band = !inTextBox && !currentCell() && !flows(current) && current.some((r) => anchored(r) && r.layout.wrap === 'topAndBottom' && r.layout.v === 'paragraph');
+        const own = band ? { ...props, line: 100, lineType: 1 } : props;
         // Text after an inline table or nested blocks continues the same Hanword paragraph: no second number or outline entry for it.
-        result.append(`<w:p><w:pPr>${base}${paragraphProperties(first ? { ...props, pageBreak: b.pageBreak || props.pageBreak } : { ...props, numId: 0, heading: 0, pageBreak: false }, styleBase)}${empty && b.char !== undefined ? runProperties(model.chars[b.char]) : ''}</w:pPr>${first && b.columnBreak ? '<w:r><w:br w:type="column"/></w:r>' : ''}${runsXml(current, owner, state)}</w:p>`);
+        result.append(`<w:p><w:pPr>${base}${paragraphProperties(first ? { ...own, pageBreak: b.pageBreak || props.pageBreak } : { ...own, numId: 0, heading: 0, pageBreak: false }, styleBase)}${band ? runProperties({ size: 100 }) : empty && b.char !== undefined ? runProperties(model.chars[b.char]) : ''}</w:pPr>${first && b.columnBreak ? '<w:r><w:br w:type="column"/></w:r>' : ''}${runsXml(current, owner, state)}</w:p>`);
         first = false; current = []; endedWithTable = false;
       };
       for (const run of b.runs) {
