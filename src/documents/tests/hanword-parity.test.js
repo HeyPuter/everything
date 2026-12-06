@@ -64,12 +64,31 @@ describe('Hanword border styles', () => {
     const header = `<hh:borderFill id="1"><hh:slash type="CENTER"/><hh:backSlash type="NONE"/><hh:leftBorder type="SLIM_THICK" width="0.5 mm" color="#FF0000"/><hh:rightBorder type="LONG_DASH" width="0.12 mm" color="#000000"/><hh:topBorder type="THICK_3D" width="0.12 mm" color="#000000"/><hh:bottomBorder type="DOUBLE_WAVE" width="0.12 mm" color="#000000"/><hh:diagonal type="SOLID" width="0.12 mm" color="#0000FF"/></hh:borderFill>${HEADER.replace('<hh:paraPr id="0" tabPrIDRef="0"/>', '<hh:paraPr id="0"><hh:border borderFillIDRef="1"/></hh:paraPr>')}`;
     const doc = parse(files(parseHwpx(hwpx({ header, sections: [run(cell(ptext('cell'), 1))] })))['word/document.xml']);
     const borders = (tag) => Object.fromEntries([...elements(doc, tag)[0].children].map((c) => [c.localName, attr(c, 'val')]));
-    expect(borders('tcBorders')).toEqual({ top: 'threeDEmboss', left: 'thinThickSmallGap', bottom: 'doubleWave', right: 'dashed', tr2bl: 'single' });
+    // The 3D and wavy lines are read as such (see the binary test below) and written as the nearest line the editor draws.
+    expect(borders('tcBorders')).toEqual({ top: 'single', left: 'thinThickSmallGap', bottom: 'double', right: 'dashed', tr2bl: 'single' });
     expect(attr(elements(doc, 'tr2bl')[0], 'color')).toBe('0000FF');
     expect(Object.keys(borders('pBdr'))).toEqual(['top', 'left', 'bottom', 'right']);
     // DOCX readers refuse unknown border names; every emitted value must be one the schema defines.
     const valid = new Set(['nil', 'single', 'dashed', 'dotted', 'dotDash', 'dotDotDash', 'double', 'thinThickSmallGap', 'thickThinSmallGap', 'thinThickThinSmallGap', 'wave', 'doubleWave', 'threeDEmboss', 'threeDEngrave', 'inset', 'outset']);
     for (const element of elements(doc, 'tcBorders').flatMap((b) => [...b.children])) expect(valid.has(attr(element, 'val'))).toBe(true);
+  });
+  // Bit 16 of a cell's list flags says the cell sets its own margins (HWPX hasMargin). Without it the table's margins
+  // apply and the four stored values are leftovers: taken as they stood, 65535 on each side left no room to write in
+  // and the import opened as a read-only preview.
+  it('uses a binary cell\'s own margins only when the cell sets them', () => {
+    const margins = (left, right, top, bottom) => concat(u16(left), u16(right), u16(top), u16(bottom));
+    const tableCell = (col, flags, own) => concat(record(72, 2, concat(u32(1), u32(flags), u16(col), u16(0), u16(1), u16(1), u32(7200), u32(3600), own, u16(0))), paragraph('cell', { level: 2 }));
+    const table = concat(control('tbl ', new Uint8Array(20)),
+      record(77, 2, concat(u32(0), u16(1), u16(3), u16(0), margins(510, 520, 141, 142), u16(3), u16(0))),
+      tableCell(0, 1 << 16, margins(100, 200, 300, 400)), tableCell(1, 0, margins(65535, 65535, 65535, 65535)), tableCell(2, 1 << 5, margins(900, 900, 900, 900)));
+    const model = parseHwp5(hwp({ sections: [paragraph(concat(controlText(11, 'tbl '), utf16('\r')), { children: [table] })] }));
+    const read = model.sections[0].blocks[0].runs[0];
+    expect(read.padding).toEqual({ left: 510, right: 520, top: 141, bottom: 142 });
+    expect(read.cells.map((c) => c.padding)).toEqual([{ left: 100, right: 200, top: 300, bottom: 400 }, undefined, undefined]);
+    expect(read.cells.map((c) => c.align)).toEqual(['top', 'top', 'center']);
+    const doc = parse(files(model)['word/document.xml']);
+    expect(elements(doc, 'tc').map((tc) => elements(tc, 'tcMar').length)).toEqual([1, 0, 0]);
+    expect(attr(elements(elements(doc, 'tblCellMar')[0], 'left')[0], 'w')).toBe(String(Math.round(510 / 5)));
   });
   it('reads binary long-dash, 3D and diagonal lines from border-fill records', () => {
     // Flags select a slash and a backslash; the diagonal line follows the four sides.

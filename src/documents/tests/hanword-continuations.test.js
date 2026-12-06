@@ -169,7 +169,8 @@ describe('the Hanword writer and the 22-inch DOCX page limit', () => {
     const spaced = parseHwp5(hwp({ sections: [paragraph('Spaced')] }));
     spaced.paras[0].before = 900000; spaced.paras[0].left = 900000; spaced.paras[0].indent = -900000;
     const spacedXml = documentXml(spaced);
-    expect(spacedXml).toMatch(/<w:spacing w:before="31680"/);
+    // Paragraph spacing stops at the 600 pt the editor takes; indents at the 22 inches of DOCX.
+    expect(spacedXml).toMatch(/<w:spacing w:before="12000"/);
     expect(spacedXml).toMatch(/w:hanging="31680"/);
   });
 });

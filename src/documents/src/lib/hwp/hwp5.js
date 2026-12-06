@@ -440,9 +440,13 @@ export function parseHwp5(bytes) {
         if (node.children.indexOf(list) < node.children.indexOf(t)) { captionOf(list, blocks); continue; }
         // Modern LIST_HEADER uses a UINT32 count; early 30/32-byte cells use UINT16.
         const lr = new Reader(list.data); lr.skip(list.data.length === 30 || list.data.length === 32 ? 2 : 4);
-        const align = ['top', 'center', 'bottom'][(lr.u32() >>> 5) & 3] || 'top';
+        const listFlags = lr.u32(), align = ['top', 'center', 'bottom'][(listFlags >>> 5) & 3] || 'top';
         if (lr.remaining < 24) { captionOf(list, blocks); continue; }
+        // A cell's own margins count only when bit 16 says it sets them (HWPX hasMargin); otherwise the table's do, and
+        // the stored four values are leftovers, 65535 each in some files. Taken as they stood, half the cells of
+        // sampled files got the wrong padding, and the leftovers left no room to write in.
         const cell = { col: lr.u16(), row: lr.u16(), colSpan: lr.u16(), rowSpan: lr.u16(), width: lr.u32(), height: lr.u32(), padding: margins(lr), align, blocks };
+        if (!(listFlags & 0x10000)) cell.padding = undefined;
         cell.border = lr.remaining >= 2 ? borders[lr.u16()] : border;
         if (cell.border?.pictureFill) cell.pictureFill = backgroundPicture({ id: cell.border.pictureFill }, cell.width, cell.height) || undefined;
         table.cells.push(cell);
@@ -454,11 +458,14 @@ export function parseHwp5(bytes) {
       if (r.remaining >= 20) {
         const flags = r.u32(), y = r.i32(), x = r.i32(); size = { width: r.u32(), height: r.u32() };
         if (!(flags & 1)) {
+          // Text wrapping: 0 square, 1 top and bottom, 2 behind the text, 3 in front of it. The published format
+          // description lists six values, with contour wrapping at 1 and 2; Hanword writes these four (every one of
+          // 5,500 objects sampled, each matching the HWPX copy of its document). Read by the description, an object
+          // in front of the text pushed the text apart and one behind it made the text wrap around it.
           const wrap = (flags >>> 21) & 7;
-          size.layout = { h: ['page', 'margin', 'column', 'column'][(flags >>> 8) & 3], v: ['page', 'margin', 'paragraph'][(flags >>> 3) & 3] || 'paragraph', x, y, hAlign: ['left', 'center', 'right', 'inside', 'outside'][(flags >>> 10) & 7] || 'left', vAlign: ['top', 'center', 'bottom', 'inside', 'outside'][(flags >>> 5) & 7] || 'top', wrap: wrap < 3 ? 'square' : wrap === 3 ? 'topAndBottom' : 'none', behind: wrap === 4 };
+          size.layout = { h: ['page', 'margin', 'column', 'column'][(flags >>> 8) & 3], v: ['page', 'margin', 'paragraph'][(flags >>> 3) & 3] || 'paragraph', x, y, hAlign: ['left', 'center', 'right', 'inside', 'outside'][(flags >>> 10) & 7] || 'left', vAlign: ['top', 'center', 'bottom', 'inside', 'outside'][(flags >>> 5) & 7] || 'top', wrap: wrap === 0 ? 'square' : wrap === 1 ? 'topAndBottom' : 'none', behind: wrap === 2 };
           size.layout.wrapText = ['bothSides', 'left', 'right', 'largest'][(flags >>> 24) & 3];
           size.layout.overlap = !!(flags & 16384) && !(flags & 8192);
-          if (wrap === 1 || wrap === 2) warnings.add('Contour wrapping is approximated with rectangular wrapping.');
         }
         if (r.remaining >= 12) { const zOrder = r.i32(), margin = margins(r); if (size.layout) Object.assign(size.layout, { margins: margin, zOrder }); }
         if (r.remaining >= 10) { r.skip(8); size.alt = r.string(); }
@@ -472,9 +479,15 @@ export function parseHwp5(bytes) {
           if (n.tag === 76 && n.data.length >= 48) {
             const sr = new Reader(n.data), shapeId = ctrlId(n.data); sr.skip(ctrlId(n.data, 4) === shapeId ? 8 : 4); sr.skip(12);
             // The angle is a signed 16-bit value: a shape turned 36 degrees counterclockwise stores -36, not 65500.
-            const initialWidth = sr.u32(), initialHeight = sr.u32(), width = sr.u32(), height = sr.u32(), flags = sr.u32(), rotation = (sr.u16() << 16) >> 16; sr.skip(8);
+            // The current size is signed: Hanword stores a negative width or height for an object dragged through itself
+            // (its header keeps the positive size). Read unsigned, such a picture came out 2,300 inches wide and the
+            // editor refused the document. Mirroring stays with the flip flags.
+            const initialWidth = sr.u32(), initialHeight = sr.u32(), width = Math.abs(sr.i32()), height = Math.abs(sr.i32()), flags = sr.u32(), rotation = (sr.u16() << 16) >> 16; sr.skip(8);
             const count = sr.u16(), matrix = drawingMatrix(sr, count);
             const properties = { ...size, width: width || initialWidth || size.width, height: height || initialHeight || size.height, rotation, flipH: !!(flags & 1), flipV: !!(flags & 2) };
+            // A turned object is placed by the box around it, the size in its object header; its own size is the
+            // one before turning. The two share a center.
+            if (!grouped && rotation % 360 && size.width > 0 && size.height > 0) properties.bounds = { width: size.width, height: size.height };
             if (grouped && shapeId !== '$con') {
               // A member scaled to nothing is left out of the group, not the whole document.
               try { Object.assign(properties, groupPlacement(matrix, initialWidth, initialHeight, warnings)); } catch (e) {

@@ -537,3 +537,103 @@ each cause and opens the result with the editor's reader.
   becomes the offset it stands for). Beside text, a table or an object in
   line, it joins the line instead so nothing is hidden under it, with a
   conversion note. `noori.hwp` renders the same as before and is editable.
+- A paragraph that holds only an object with top-and-bottom wrapping is as
+  tall as the object in Hanword: in 130 of 154 layouts recorded in sampled
+  files the next paragraph starts exactly at the object's bottom. The editor
+  (like Word) puts the paragraph's empty line below the object, one more line
+  for every picture. Such a paragraph is written with the smallest line.
+- Binary text wrapping is 0 square, 1 top and bottom, 2 behind the text, 3 in
+  front of it. The reader followed the published six-value list (contour
+  wrapping at 1 and 2, top and bottom at 3, behind at 4, in front at 5), which
+  Hanword does not write: 5,523 objects in sampled files use 0 to 3 only, and
+  all 1,586 with an HWPX copy of the same document agree with the four-value
+  reading. An object in front of the text (the usual setting) had pushed the
+  text apart, and one behind the text had made the text wrap around it.
+- A binary cell's own margins count only when bit 16 of its list flags says
+  the cell sets them (HWPX `hasMargin`); otherwise the table's margins apply
+  and the four stored values are leftovers, 65535 each in some files. All
+  16,663 cells of 90 documents that also exist as HWPX agree with the flag;
+  read without it, 8,712 of them had the wrong padding, and the leftovers
+  left "no writing space" (a read-only preview).
+- Hanword's cell height takes in the cell's top and bottom margins. A DOCX
+  minimum row height does not: the editor, like Word, adds the row's largest
+  top and bottom cell margins to it. Written unchanged, every row was taller
+  by its margins (a millimeter with Hanword's defaults; four rows that measure
+  107 px in Hancom's render measured 123 px, now 109). The margins written
+  for the row's cells are taken off the minimum height. Exact heights, used
+  for artwork in merged cells, are unchanged.
+- Hanword places the box around a turned object (HWPX `sz`, the binary object
+  header); the object's own size is the one before turning (`curSz`, the
+  shape component). A DOCX frame is the object before turning and shares the
+  box's center. HWPX took the box as the object's size, so a turned picture
+  or shape came out too large; binary placed the frame at the box's corner,
+  so it sat up and left of its place. Both now write the object's own size,
+  centered in the box, and match Hancom's render of the same document in
+  both formats to the pixel.
+- Hanword's character spacing is a share of the font size, down to minus
+  half of it. A Hangul syllable has that to spare; a period, an "i" or a
+  space in the same run does not, and one glyph drawn before the one in
+  front of it made the editor refuse the whole document. A character the
+  spacing is too tight for is written in a run of its own with the spacing
+  it can take, as a share of the size times the width scaling: 0.3 for
+  digits, most letters, brackets and symbols, 0.2 for a space, thin letters
+  and small punctuation, 0.15 for apostrophes and the vertical bar. Each
+  share is under the narrowest advance of its characters in text fonts.
+  Hangul, ideographs and full-width forms keep the full value, and so does
+  every character whose share is not reached, so text that fitted keeps its
+  width and its runs stay whole (easing all narrow characters at once added
+  a page to a report set at -17%, and cutting runs at every comma grew its
+  XML by 42%). List labels take the 0.15 share.
+- A drawing's run inherited the width scaling of its paragraph style, which
+  the editor refuses on a picture. The run now sets it back to 100%.
+- The editor's text boxes hold plain paragraphs. A numbered paragraph, a
+  bookmark, a paragraph border or shading, or a tab stop that a tab
+  character uses inside one made the whole document a read-only preview
+  with the drawing left out. Inside a text box the converter now writes
+  every list number as text (counting on with the list), leaves bookmarks
+  out, sets paragraph borders and shading aside (also those of the
+  paragraph style) and clears the tab stops of a paragraph that has a tab
+  or a bar tab, so the default tab spacing applies. Each is reported as a
+  conversion warning. Dormant tab stops stay as written.
+- The current size in a binary shape component is signed. Hanword stores a
+  negative width or height for an object that was dragged through itself,
+  while the object header keeps the positive size (-17717 beside 17717 in
+  a real notice). Read unsigned, the picture came out about 2,300 inches
+  wide and the editor refused the document. The reader takes the magnitude;
+  mirroring stays with the flip flags.
+- The editor draws no gap between table cells and refuses a table that
+  asks for one, so a single such table made the document read-only (with
+  its cells touching all the same). Cell spacing is still read into the
+  model but no longer written; a conversion warning reports it.
+- The editor lays out no text beside an object in a section of two or more
+  columns; one square-wrapped object there made the whole document a
+  read-only preview of unformatted text. In the body of such a section, an
+  object that follows a paragraph and takes half its column or more (with
+  its side margins) keeps its place with text above and below it; any other
+  joins the line, as a decorated initial does. Objects in table cells and
+  text boxes, and headers, footers and notes, follow their own rules.
+- Seven of Hanword's border line types have no counterpart the editor
+  draws (thin-thick-thin, wave, double wave and the four 3D lines); one on
+  any cell, paragraph or page border made the document read-only. The
+  model keeps the source type; the writer puts the nearest line the editor
+  draws in its place (triple, single or double) and reports it.
+- The editor breaks no page inside a table cell, and its read-only preview
+  ignored such a break too. A page break on a cell paragraph is left out,
+  with a warning.
+- Paragraph spacing and fixed line heights stop at 600 pt and line spacing
+  at five lines, the most the editor takes (a recorded 640 pt line made a
+  document read-only). What a fixed line height loses is added below the
+  paragraph.
+- A list level written with its own character shape stated a
+  complex-script size, beside which the editor refuses a symbol label such
+  as "○" or "□". Levels no longer state it; text runs still do.
+- Known gap: a numbered paragraph that lands beside a square-wrapped object
+  leaving it no room ("The list label leaves no writing space") still opens
+  read-only. Writing such an object so that text only goes above and below
+  it (as Hancom lays it out) made the editor's layout of a 100-page report
+  fail to settle, so the wrapping is written as it is.
+- The editor takes a footnote or endnote reference in body text only. One
+  inside a text box made the document a read-only preview that left the
+  note out. The reference now follows the box in the paragraph that holds
+  it, so the note keeps its text and its place in the numbering; a warning
+  reports it. Text boxes in headers and footers are unchanged.

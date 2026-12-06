@@ -13,6 +13,52 @@ const TABLE_SEPARATOR = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line=
 /** DOCX requires every story (a cell, a text box, a note, a comment) to end with a paragraph. */
 const endsWithParagraph = (xml) => (xml.endsWith('</w:p>') ? xml : xml + '<w:p/>');
 
+// Hangul, ideographs and full-width forms: about as wide as the font size in every font.
+const WIDE = /[\u1100-\u11ff\u2e80-\u303f\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7fb\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/;
+/**
+ * The tightest character spacing a glyph takes, in Hanword units: none can be drawn before the one in front of it.
+ * Hanword's spacing is a share of the font size, up to half of it, which a Hangul syllable has to spare; an
+ * apostrophe, a period or a space in the same run is narrower than that, and one such glyph moving backwards made
+ * the editor refuse the whole document (it opened read-only). Each share stays under the narrowest advance of its
+ * characters in text fonts: 0.3 of the size for digits, most letters, brackets and symbols (a third or more), 0.2
+ * for a space, the thin letters and the small punctuation (0.22 or more), 0.15 for apostrophes and the bar (0.18).
+ * Everything looser is written as it is: text that fits keeps its width, and its runs stay whole (splitting at every
+ * comma grew a report's XML by 42%).
+ */
+const spacingFloor = (c, share) => -share * (c.size || 1000) * (c.relativeSize || 100) / 100 * Math.max(1, Math.min(600, c.scale || 100)) / 100;
+// The share of each ASCII character from the space on.
+const ASCII_SHARES = Array.from({ length: 96 }, (_, i) => { const ch = String.fromCharCode(32 + i); return "'|".includes(ch) ? 0.15 : ' .,:;!/\\[]iIjlftr'.includes(ch) ? 0.2 : 0.3; });
+/** The share of the font size a character can give up: Infinity for the wide ones. */
+function spacingShare(ch) {
+  const code = ch.charCodeAt(0);
+  if (code < 0x80) return code >= 0x20 ? ASCII_SHARES[code - 0x20] : 0.15;
+  if (code >= 0x1100 && WIDE.test(ch)) return Infinity;
+  // Curly single quotes are as thin as the straight one, and combining and zero-width marks thinner still; accented
+  // letters, the middle dot and the other marks up to the general punctuation take the small share.
+  if (code < 0x2060) return (code >= 0x2018 && code <= 0x201b) || (code >= 0x0300 && code <= 0x036f) || (code >= 0x200b && code <= 0x200f) ? 0.15 : 0.2;
+  // Arrows, shapes, enclosed numbers and the like are half the size or more.
+  return 0.3;
+}
+/** A list label's character shape: digits, letters and punctuation, taken at the thin share. */
+const labelShape = (c) => c.spacing < spacingFloor(c, 0.15) ? { ...c, spacing: spacingFloor(c, 0.15) } : c;
+/** Text in the runs its character spacing can be written for: characters the spacing is too tight for get the spacing they can take. */
+function spacedPieces(text, c) {
+  // Nothing is narrower than the thin share allows for: the usual case, one run, and no walk through the text.
+  if (!(c.spacing < 0) || !(c.spacing < spacingFloor(c, 0.15))) return [{ text, shape: c }];
+  const values = { 0.15: spacingFloor(c, 0.15), 0.2: Math.max(c.spacing, spacingFloor(c, 0.2)), 0.3: Math.max(c.spacing, spacingFloor(c, 0.3)) }, shapes = new Map([[c.spacing, c]]);
+  const pieces = [];
+  let last = null;
+  for (const ch of text) {
+    // Tabs and line breaks stay with the text before them: spacing does not move them.
+    const share = ch === '\t' || ch === '\n' ? null : spacingShare(ch);
+    const spacing = share === null ? last?.spacing ?? c.spacing : share === Infinity ? c.spacing : values[share];
+    if (last && last.spacing === spacing) { last.text += ch; continue; }
+    if (!shapes.has(spacing)) shapes.set(spacing, { ...c, spacing });
+    pieces.push(last = { text: ch, shape: shapes.get(spacing), spacing });
+  }
+  return pieces.length ? pieces : [{ text, shape: c }];
+}
+
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -37,6 +83,8 @@ const twips = (n) => Math.round((Number(n) || 0) / 5);
 /** DOCX readers take measurements up to 22 inches (31680 twips); a damaged or absurd value must not put the whole part beyond them. */
 const DOCX_MAX_TWIPS = 31680;
 const bounded = (value, min = 0) => Math.max(min, Math.min(DOCX_MAX_TWIPS, value));
+// 600 pt, the most paragraph spacing and fixed line height the editor takes.
+const MAX_SPACING = 12000;
 // Only table cells take the diagonal lines; DOCX paragraph and table borders have no place for them.
 // Border spacing is the Hanword offset in points (DOCX allows up to 31).
 const borderSpace = (offset) => offset === undefined ? '' : ` w:space="${Math.max(0, Math.min(31, Math.round((Number(offset) || 0) / 100)))}"`;
@@ -44,17 +92,22 @@ const borderSpace = (offset) => offset === undefined ? '' : ` w:space="${Math.ma
 const visibleBorder = (b) => !!b && ['top', 'left', 'bottom', 'right'].some((side) => b[side] && b[side].style !== 'nil');
 /** A border width in eighths of a point within the DOCX range; a width the file left out or broke is the thin default. */
 const borderSize = (size) => (Number.isFinite(size) && size > 0 ? Math.max(2, Math.min(96, Math.round(size))) : 4);
-const borderXml = (b, tag, offsets, keepNil = true) => {
+// The editor draws plain, dashed, double and thin-thick lines. A wavy, 3D or thin-thick-thin line anywhere made it
+// open the whole document read-only; each is written as the nearest line it draws. The model keeps the source style.
+const PLAIN_BORDERS = { thinThickThinSmallGap: 'triple', wave: 'single', doubleWave: 'double', threeDEmboss: 'single', threeDEngrave: 'single', inset: 'single', outset: 'single' };
+const BORDER_WARNING = 'Wavy, 3D and thin-thick-thin border lines are drawn as the nearest plain, double or triple line.';
+const borderStyle = (style, warn) => { if (!Object.hasOwn(PLAIN_BORDERS, style)) return style; warn?.(BORDER_WARNING); return PLAIN_BORDERS[style]; };
+const borderXml = (b, tag, offsets, keepNil = true, warn) => {
   if (!b) return '';
   const sides = ['top', 'left', 'bottom', 'right', ...(tag === 'tcBorders' ? ['tl2br', 'tr2bl'] : [])].filter((side) => b[side] && (keepNil || b[side].style !== 'nil'));
-  return sides.length ? `<w:${tag}>${sides.map((side) => `<w:${side} w:val="${xml(b[side].style || 'nil')}" w:sz="${borderSize(b[side].size)}"${borderSpace(offsets?.[side])} w:color="${xml(b[side].color || 'auto')}"/>`).join('')}</w:${tag}>` : '';
+  return sides.length ? `<w:${tag}>${sides.map((side) => `<w:${side} w:val="${xml(borderStyle(b[side].style || 'nil', warn))}" w:sz="${borderSize(b[side].size)}"${borderSpace(offsets?.[side])} w:color="${xml(b[side].color || 'auto')}"/>`).join('')}</w:${tag}>` : '';
 };
 const shadeXml = (b) => b?.fill ? `<w:shd w:val="clear" w:fill="${xml(b.fill)}"/>` : '';
 const marginXml = (m, tag) => !m ? '' : `<w:${tag}>${['top', 'left', 'bottom', 'right'].map((s) => `<w:${s} w:w="${Math.max(0, twips(m[s]))}" w:type="dxa"/>`).join('')}</w:${tag}>`;
 // Runs inherit the language from the document defaults and styles, which state it; only those two carry it.
 // Styles and defaults leave strikethrough to the runs: a property set may hold only one of strike and dstrike,
 // so a run could not turn off an inherited one of the other kind.
-function runProperties(c = {}, { withLang = false, style = false } = {}) {
+function runProperties(c = {}, { withLang = false, style = false, label = false } = {}) {
   let out = '';
   if (c.font || c.eastAsia) out += `<w:rFonts w:ascii="${xml(c.font || c.eastAsia)}" w:hAnsi="${xml(c.font || c.eastAsia)}" w:eastAsia="${xml(c.eastAsia || c.font)}"/>`;
   out += val('b', c.bold ? 1 : 0) + val('i', c.italic ? 1 : 0);
@@ -69,7 +122,9 @@ function runProperties(c = {}, { withLang = false, style = false } = {}) {
   // w:kern is the smallest size kerned, in half-points; 0 turns kerning off.
   out += val('kern', c.kerning ? 2 : 0);
   out += val('position', Math.max(-3168, Math.min(3168, Math.round(-((c.position || 0) / 50)))));
-  if (c.size) { const size = Math.max(1, Math.min(3276, Math.round(c.size * (c.relativeSize || 100) / 5000))); out += val('sz', size) + val('szCs', size); }
+  if (c.size) { const size = Math.max(1, Math.min(3276, Math.round(c.size * (c.relativeSize || 100) / 5000))); // A list label states no complex-script size: beside one, the editor refuses a symbol such as "○" or "□" as the
+  // label (the whole document opened read-only). The size itself is the one that applies to these symbols.
+  out += val('sz', size) + (label ? '' : val('szCs', size)); }
   // A highlighter mark in one of the named DOCX highlight colors is a highlight; any other color paints the run background.
   const highlightName = c.highlight && highlightNames[String(c.highlight).toUpperCase()];
   if (highlightName) out += val('highlight', highlightName);
@@ -84,14 +139,20 @@ function runProperties(c = {}, { withLang = false, style = false } = {}) {
   if (c.emphasis) out += val('em', c.emphasis);
   return `<w:rPr>${out}${withLang ? '<w:lang w:val="en-US" w:eastAsia="ko-KR"/>' : ''}</w:rPr>`;
 }
-function buildParagraphProperties(p = {}, tabCache, base) {
+function buildParagraphProperties(p = {}, tabCache, base, warn) {
   let out = '';
   for (const key of ['keepNext', 'keepLines', 'pageBreak']) out += val(key === 'pageBreak' ? 'pageBreakBefore' : key, p[key] ? 1 : 0);
   if (p.widow !== undefined) out += val('widowControl', p.widow ? 1 : 0);
   out += `<w:numPr>${p.numId ? val('ilvl', Math.min(8, Math.max(0, p.level || 0))) : ''}${val('numId', p.numId || 0)}</w:numPr>`;
   if (p.suppressLineNumbers) out += '<w:suppressLineNumbers/>';
-  out += borderXml(p.border, 'pBdr', p.borderOffset, visibleBorder(base?.border)) + shadeXml(p.border);
-  if (p.tabs?.length) {
+  // Inside a text box the editor draws no paragraph borders or shading and follows no tab stops of the paragraph's
+  // own: the caller asks for them, and for those of the paragraph style, to be set aside.
+  if (p.plainFrame) out += `<w:pBdr>${['top', 'left', 'bottom', 'right'].map((side) => `<w:${side} w:val="nil"/>`).join('')}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="auto"/>`;
+  else out += borderXml(p.border, 'pBdr', p.borderOffset, visibleBorder(base?.border), warn) + shadeXml(p.border);
+  if (p.clearTabs) {
+    const stops = [...new Set([...(p.tabs || []), ...(base?.tabs || [])].map((t) => twips(t.pos)).filter((pos) => Math.abs(pos) <= 31680))];
+    if (stops.length) out += `<w:tabs>${stops.map((pos) => `<w:tab w:val="clear" w:pos="${pos}"/>`).join('')}</w:tabs>`;
+  } else if (p.tabs?.length) {
     let tabs = tabCache.get(p.tabs);
     if (tabs === undefined) {
       const stops = p.tabs.filter((t) => Math.abs(twips(t.pos)) <= 31680);
@@ -103,10 +164,16 @@ function buildParagraphProperties(p = {}, tabCache, base) {
   // Hanword documents choose these per paragraph; the DOCX defaults (on) would otherwise apply.
   if (p.autoSpaceLatin !== undefined) out += val('autoSpaceDE', p.autoSpaceLatin ? 1 : 0) + val('autoSpaceDN', p.autoSpaceNumber ? 1 : 0);
   if (p.snapToGrid !== undefined) out += val('snapToGrid', p.snapToGrid ? 1 : 0);
-  let line = '';
-  // DOCX readers take at most 22 inches of line height; a damaged value would otherwise put the whole part beyond it.
-  if (p.line) line = ` w:line="${Math.min(31680, Math.max(1, p.lineType === 0 ? Math.round(p.line * 2.4) : twips(p.line)))}" w:lineRule="${p.lineType === 0 ? 'auto' : p.lineType === 1 ? 'exact' : 'atLeast'}"`;
-  out += `<w:spacing w:before="${bounded(twips(p.before))}" w:after="${bounded(twips(p.after))}"${line}/>`;
+  let line = '', beyond = 0;
+  // The editor takes line spacing up to five lines, and fixed line heights and paragraph spacing up to 600 pt; one
+  // value beyond that made it open the whole document read-only. What a fixed line height loses goes below the
+  // paragraph, which keeps a one-line paragraph as tall as it was.
+  if (p.line) {
+    const value = p.lineType === 0 ? Math.round(p.line * 2.4) : twips(p.line), most = p.lineType === 0 ? 1200 : MAX_SPACING;
+    if (p.lineType === 1 && value > most) beyond = value - most;
+    line = ` w:line="${Math.min(most, Math.max(1, value))}" w:lineRule="${p.lineType === 0 ? 'auto' : p.lineType === 1 ? 'exact' : 'atLeast'}"`;
+  }
+  out += `<w:spacing w:before="${Math.min(MAX_SPACING, bounded(twips(p.before)))}" w:after="${Math.min(MAX_SPACING, bounded(twips(p.after)) + beyond)}"${line}/>`;
   // HWP's left margin locates the first line; a hanging indent moves later
   // lines inward. The DOCX left indent locates those later lines instead.
   out += `<w:ind w:left="${bounded(twips((p.left || 0) + Math.max(0, -(p.indent || 0))), -DOCX_MAX_TWIPS)}" w:right="${bounded(twips(p.right), -DOCX_MAX_TWIPS)}"${p.indent < 0 ? ` w:hanging="${bounded(-twips(p.indent))}"` : ` w:firstLine="${bounded(twips(p.indent))}"`}/>`;
@@ -121,7 +188,8 @@ export function modelToDocx(model) {
   // Parsed paragraph definitions share tab arrays. Serialize each array once,
   // but keep the cache local so later conversions can reflect model edits.
   const tabCache = new WeakMap();
-  const paragraphProperties = (props, base) => buildParagraphProperties(props, tabCache, base);
+  const warn = (message) => model.warnings.add(message);
+  const paragraphProperties = (props, base) => buildParagraphProperties(props, tabCache, base, warn);
   let outputBytes = 0;
   function addFile(name, content) {
     // UTF-16 length is a lower bound on UTF-8 size. Check it before encoding,
@@ -172,8 +240,9 @@ export function modelToDocx(model) {
     // under a shallower list item, and the text levels are no longer items, so "1) 2)" under "나." would count
     // on from "가."'s items instead of starting again.
     const textAbove = levels.slice(0, level).some((l) => !NATIVE_FORMATS.has(l?.format || 'decimal'));
-    if (NATIVE_FORMATS.has(format) && !textAbove) return null;
-    model.warnings.add('Korean, circled and ideographic list numbers are written as text so the editor can show them.');
+    // Inside a text box every number is text: the editor reads no list paragraphs there (such a file opened read-only).
+    if (NATIVE_FORMATS.has(format) && !textAbove && !inTextBox) return null;
+    model.warnings.add(NATIVE_FORMATS.has(format) && !textAbove ? 'List numbers inside text boxes are written as text.' : 'Korean, circled and ideographic list numbers are written as text so the editor can show them.');
     return { text: levelLabel(levels, level, counters), char: levels[level]?.char };
   }
   // The editor paints no line numbers; each numbered line receives a small text
@@ -182,6 +251,8 @@ export function modelToDocx(model) {
   let lineNumbering = null;
   // The section whose drawings are being written, for page geometry (columnWideSquare).
   let currentSection = null;
+  // True while the body of a section is written (not its headers, footers or notes): section columns hold only that.
+  let inBody = false;
   // Each emulated line number is a text box of a few kilobytes: a very long numbered document would swell past the output limit.
   const LINE_NUMBER_BOXES = 5000;
   let lineNumberBoxes = 0;
@@ -385,7 +456,7 @@ export function modelToDocx(model) {
     const layout = run.layout, section = currentSection;
     if (layout?.wrap !== 'topAndBottom' || !['page', 'margin'].includes(layout.v) || (section?.columns || 1) !== 1 || !['page', 'margin', 'column'].includes(layout.h)) return null;
     const p = section?.page || DEFAULT_PAGE, left = (p.left || 0) + (p.gutter || 0), right = p.width - (p.right || 0);
-    const [from, span] = layout.h === 'page' ? [0, p.width] : [left, right - left], width = Number(run.width) || 0;
+    const [from, span] = layout.h === 'page' ? [0, p.width] : [left, right - left], width = Number(run.bounds?.width ?? run.width) || 0;
     const placed = anchorPosition('H', layout.h, layout.hAlign, layout.x, width);
     const x = placed.align === 'center' ? from + (span - width) / 2 : placed.align === 'right' ? from + span - width : from + placed.offset;
     const margins = layout.margins || {}, gap = (n) => Math.max(0, Math.round(n));
@@ -406,16 +477,33 @@ export function modelToDocx(model) {
     model.warnings.add('Objects that text wraps around inside table cells are placed in line with the text.');
     return { ...run, layout: null };
   }
+  /**
+   * An object that text wraps around, in a section of two or more columns. The editor lays out no text beside an
+   * object there: one such object made the whole document a read-only preview of unformatted text. An object that
+   * takes half its column or more keeps its place and text goes above and below it, where little could have stood
+   * beside it; a smaller one (a decorated initial) joins the line.
+   */
+  function columnPlacement(run) {
+    const layout = run.layout;
+    if (layout?.wrap !== 'square' || !inBody || inTextBox || currentCell() || (currentSection?.columns || 1) < 2) return run;
+    const column = frameSpan('H', 'column'), margins = layout.margins || {}, width = (Number(run.bounds?.width ?? run.width) || 0) + (margins.left || 0) + (margins.right || 0);
+    model.warnings.add('Objects that text wraps around in multi-column sections are placed above the text or in line with it.');
+    if (layout.v === 'paragraph' && column > 0 && width >= column / 2) return { ...run, layout: { ...layout, wrap: 'topAndBottom' } };
+    return { ...run, layout: null };
+  }
   function drawing(run, id, graphic) {
-    run = cellPlacement(run);
+    run = columnPlacement(cellPlacement(run));
     const cx = extent(run.width), cy = extent(run.height);
     const layout = run.layout, type = layout ? 'anchor' : 'inline', cell = currentCell();
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
     const distances = ['top', 'bottom', 'left', 'right'].map((side) => `dist${side[0].toUpperCase()}="${Math.max(0, Math.min(4294967295, Math.round(margin(side) * 127)))}"`).join(' ');
-    const position = (axis, relative, offset, align, size) => {
+    // Hanword places the box around a turned object; a DOCX frame is the object before turning, with the same center.
+    const position = (axis, relative, offset, align, own) => {
+      const size = Number(run.bounds?.[axis === 'H' ? 'width' : 'height'] ?? own), inset = (size - own) / 2;
       let placed = anchorPosition(axis, relative, align, offset, size);
       // The editor places an object against its table cell by offsets alone.
       if (placed.align && cell && axis === 'H' && relative === 'column' && size >= 0) placed = { offset: placed.align === 'center' ? (cell.width - size) / 2 : cell.width - size };
+      if (!placed.align && Number.isFinite(inset)) placed = { offset: placed.offset + inset };
       const emu = Math.round((placed.offset || 0) * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
       if (emu !== bounded) model.warnings.add('A drawing position exceeds the supported DOCX range and was limited.');
       return `<wp:position${axis} relativeFrom="${xml(relative)}">${placed.align ? `<wp:align>${placed.align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;
@@ -429,7 +517,9 @@ export function modelToDocx(model) {
     // Hanword places an object in a table cell against that cell, which is layoutInCell on (§20.4.2.3). Its "keep
     // within the page area" setting (flowWithText) is another matter: written as layoutInCell off, it moved an object
     // in a cell out to the page, and on a wrapped object the editor refused it (the file opened read-only).
-    return `<w:r><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
+    // A drawing's run takes the width scaling of its paragraph style, which the editor refuses on a picture (the
+    // file opened read-only); it means nothing for a drawing, so the run sets it back.
+    return `<w:r><w:rPr><w:w w:val="100"/></w:rPr><w:drawing><wp:${type} ${distances}${layout ? ` simplePos="0" relativeHeight="${Math.max(0, Math.min(0xffffffff, Math.round(layout.zOrder ?? id)))}" behindDoc="${layout.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="${overlap}"` : ''}>${positioning}<wp:extent cx="${cx}" cy="${cy}"/>${wrap}<wp:docPr id="${id}" name="Object ${id}" descr="${xml(run.alt || '')}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>${graphic}</a:graphic></wp:${type}></w:drawing></w:r>`;
   }
   function shapeXml(run, owner, child = false) {
     const id = ++drawingId, cx = extent(run.width), cy = extent(run.height);
@@ -531,7 +621,8 @@ export function modelToDocx(model) {
     const { copy, dx, dy } = shadow, base = { ...run, shadow: undefined, effects: run.effects ? { ...run.effects, shadow: undefined } : run.effects, layout: undefined, x: Math.max(0, -dx), y: Math.max(0, -dy) };
     const child = { ...copy, x: Math.max(0, dx), y: Math.max(0, dy) };
     model.warnings.add('Drop shadows are drawn as a shadow-colored copy behind the object, grouped with it.');
-    return groupXml({ kind: 'group', width: run.width + Math.abs(dx), height: run.height + Math.abs(dy), layout: run.layout, alt: run.alt, children: [child, base] }, owner);
+    return groupXml({ kind: 'group', width: run.width + Math.abs(dx), height: run.height + Math.abs(dy), layout: run.layout, alt: run.alt, children: [child, base],
+      bounds: run.bounds && { width: run.bounds.width + Math.abs(dx), height: run.bounds.height + Math.abs(dy) } }, owner);
   }
   /**
    * A drawing inside a text box's own paragraphs (a picture framed by a box, a
@@ -630,6 +721,8 @@ export function modelToDocx(model) {
       if (r.kind === 'fieldStart') {
         check(fields.length < LIMITS.depth, 'This Hanword document has too many overlapping fields.');
         const field = { ...r }; fields.push(field);
+        // The editor reads no bookmarks inside a text box (such a file opened read-only).
+        if (r.bookmark && inTextBox) { model.warnings.add('Bookmarks inside text boxes are not kept.'); return ''; }
         if (r.bookmark) { field.bookmarkId = bookmarkId++; return `<w:bookmarkStart w:id="${field.bookmarkId}" w:name="${xml(uniqueBookmark(r.bookmark))}"/>`; }
         if (r.comment) { field.commentId = comments.length; comments.push({ ...r.comment, id: field.commentId }); rel('document', 'comments', 'comments.xml'); return `<w:commentRangeStart w:id="${field.commentId}"/>`; }
         return '';
@@ -639,12 +732,13 @@ export function modelToDocx(model) {
         if (index < 0) return '';
         return closeField(fields.splice(index, 1)[0]);
       }
+      if (r.kind === 'bookmark' && inTextBox) { model.warnings.add('Bookmarks inside text boxes are not kept.'); return ''; }
       if (r.kind === 'bookmark') { const name = uniqueBookmark(r.name); if (!name) return ''; const id = bookmarkId++; return `<w:bookmarkStart w:id="${id}" w:name="${xml(name)}"/><w:bookmarkEnd w:id="${id}"/>`; }
       if (r.kind === 'revisionStart') { check(revisions.length < LIMITS.depth, 'This Hanword document has too many overlapping revisions.'); revisions.push(r); return ''; }
       if (r.kind === 'revisionEnd') { const index = revisions.findLastIndex((v) => v.id === r.id); if (index >= 0) revisions.splice(index, 1); return ''; }
       if (r.kind === 'image') { const native = pictureWithShadow(r); return wrap(native ? picture(native, owner) : shadowed(r, owner) || picture(r, owner), r); }
-      if (r.kind === 'shape') return wrap(liftedGroup(r, owner) || shadowed(r, owner) || shapeXml(r, owner), r);
-      if (r.kind === 'group') return wrap(groupXml(r, owner), r);
+      if (r.kind === 'shape') return wrap(withHoistedNotes(liftedGroup(r, owner) || shadowed(r, owner) || shapeXml(r, owner)), r);
+      if (r.kind === 'group') return wrap(withHoistedNotes(groupXml(r, owner)), r);
       if (r.kind === 'equation') {
         const math = equationToOmml(r.text, r);
         // The WordprocessingML schema admits math inside a deletion and a hyperlink alike: an equation goes with the text around it.
@@ -665,13 +759,22 @@ export function modelToDocx(model) {
       if (r.kind === 'note') {
         const kind = r.end ? 'endnotes' : 'footnotes', id = notes[kind].length + 1;
         notes[kind].push({ id, blocks: r.blocks }); rel('document', kind, `${kind}.xml`);
-        return wrap(`<w:r><w:${r.end ? 'endnote' : 'footnote'}Reference w:id="${id}"/></w:r>`, r);
+        const reference = `<w:r><w:${r.end ? 'endnote' : 'footnote'}Reference w:id="${id}"/></w:r>`;
+        // The editor takes a note reference in body text only; one inside a text box made the whole document a
+        // read-only preview that left the note out. The reference follows the box in the paragraph that holds it:
+        // the note keeps its text and its place in the numbering.
+        if (inTextBox && inBody) { hoistedNotes.push(reference); model.warnings.add('Footnotes and endnotes inside text boxes are referenced beside the box.'); return ''; }
+        return wrap(reference, r);
       }
       if (r.kind !== 'text') return '';
-      const tag = textTag();
-      const content = joinXml(String(r.text || '').split(/([\t\n])/), (s) => s === '\t' ? '<w:tab/>' : s === '\n' ? '<w:br/>' : `<w:${tag} xml:space="preserve">${xml(s)}</w:${tag}>`);
-      const run = `<w:r>${runProperties({ ...(model.chars[r.char] || {}), ...r.props, ...(r.highlight ? { highlight: r.highlight } : {}) })}${content}</w:r>`;
-      return wrap(run, r);
+      const tag = textTag(), shape = { ...(model.chars[r.char] || {}), ...r.props, ...(r.highlight ? { highlight: r.highlight } : {}) };
+      const content = (text) => joinXml(text.split(/([\t\n])/), (s) => s === '\t' ? '<w:tab/>' : s === '\n' ? '<w:br/>' : `<w:${tag} xml:space="preserve">${xml(s)}</w:${tag}>`);
+      const pieces = spacedPieces(String(r.text || ''), shape);
+      if (pieces.length > 1 || pieces[0].shape !== shape) model.warnings.add('Very tight character spacing is eased for narrow characters, which cannot overlap in the editor.');
+      if (pieces.length === 1) return wrap(`<w:r>${runProperties(pieces[0].shape)}${content(pieces[0].text)}</w:r>`, r);
+      // The pieces of a run share two or three shapes: each is written out once.
+      const written = new Map(), properties = (piece) => written.get(piece.shape) ?? written.set(piece.shape, runProperties(piece.shape)).get(piece.shape);
+      return wrap(joinXml(pieces, (piece) => `<w:r>${properties(piece)}${content(piece.text)}</w:r>`), r);
     });
   }
   function blocksXml(blocks, owner, depth = 0, state = null) {
@@ -685,16 +788,33 @@ export function modelToDocx(model) {
       // A block with properties of its own copied them before the list numbers were assigned to the definitions; the number still comes from its definition.
       const definition = model.paras[b.para] || {};
       let props = { ...(b.props ? { numId: definition.numId, ...b.props } : definition), ...(b.lineHeight > 0 ? { line: b.lineHeight, lineType: 1 } : {}) };
+      // The editor breaks no page inside a table cell: a paragraph asking for one made the document a read-only
+      // preview, which ignored the break as well. The paragraph follows on.
+      if (cellStack.length && (b.pageBreak || props.pageBreak)) { model.warnings.add('Page breaks inside table cells are not kept.'); b = { ...b, pageBreak: false }; props = { ...props, pageBreak: false }; }
       const style = model.styles[b.style]?.type !== 'character' ? model.styles[b.style] : null, base = style ? val('pStyle', `HwpStyle${b.style}`) : '', styleBase = style ? model.paras[style.para] : undefined;
       const result = new XmlBuffer(); let current = [], first = true;
       if (owner === 'document' && depth === 0) current.push(...lineNumberRuns(b, props));
       const marker = props.numId ? listMarker(props, Math.min(8, Math.max(0, props.level || 0))) : null;
       if (marker) { props = { ...props, numId: 0 }; current.push({ kind: 'text', text: marker.text + ' ', char: model.chars[marker.char] ? marker.char : b.char }); }
+      // A list whose definition is missing has no number to write as text; in a text box it cannot stay a list either.
+      else if (props.numId && inTextBox) props = { ...props, numId: 0 };
       const flush = (force = false) => { if (!current.length && !force) return;
         // The paragraph mark's formatting sets an empty paragraph's height; a paragraph with content takes its height from its runs.
         const empty = !current.some((r) => ['text', 'image', 'shape', 'group', 'equation', 'field', 'note', 'ruby'].includes(r.kind));
+        // A paragraph holding nothing but an object with top-and-bottom wrapping is as tall as the object in Hanword:
+        // its empty line takes no room of its own (the next paragraph starts at the object's bottom in 130 of 154
+        // layouts Hanword recorded). The editor puts that line below the object, one more line for every picture,
+        // so the line is written as small as it goes.
+        const band = !inTextBox && !currentCell() && !flows(current) && current.some((r) => anchored(r) && r.layout.wrap === 'topAndBottom' && r.layout.v === 'paragraph');
+        let own = band ? { ...props, line: 100, lineType: 1 } : props;
+        if (inTextBox) {
+          const framed = (border) => visibleBorder(border) || !!border?.fill, stops = [...(props.tabs || []), ...(styleBase?.tabs || [])];
+          if (framed(props.border) || framed(styleBase?.border)) { own = { ...own, plainFrame: true }; model.warnings.add('Paragraph borders and shading inside text boxes are not drawn.'); }
+          // Tab stops a tab character would use, and bar tabs, which draw a rule on their own.
+          if (stops.length && (stops.some((t) => t.align === 'bar') || current.some((r) => r.kind === 'text' && String(r.text || '').includes('\t')))) { own = { ...own, clearTabs: true }; model.warnings.add('Tab stops inside text boxes use the default spacing.'); }
+        }
         // Text after an inline table or nested blocks continues the same Hanword paragraph: no second number or outline entry for it.
-        result.append(`<w:p><w:pPr>${base}${paragraphProperties(first ? { ...props, pageBreak: b.pageBreak || props.pageBreak } : { ...props, numId: 0, heading: 0, pageBreak: false }, styleBase)}${empty && b.char !== undefined ? runProperties(model.chars[b.char]) : ''}</w:pPr>${first && b.columnBreak ? '<w:r><w:br w:type="column"/></w:r>' : ''}${runsXml(current, owner, state)}</w:p>`);
+        result.append(`<w:p><w:pPr>${base}${paragraphProperties(first ? { ...own, pageBreak: b.pageBreak || props.pageBreak } : { ...own, numId: 0, heading: 0, pageBreak: false }, styleBase)}${band ? runProperties({ size: 100 }) : empty && b.char !== undefined ? runProperties(model.chars[b.char]) : ''}</w:pPr>${first && b.columnBreak ? '<w:r><w:br w:type="column"/></w:r>' : ''}${runsXml(current, owner, state)}</w:p>`);
         first = false; current = []; endedWithTable = false;
       };
       for (const run of b.runs) {
@@ -718,6 +838,9 @@ export function modelToDocx(model) {
     return !ending ? result : result.endsWith('</w:p>') ? result.slice(0, -6) + ending + '</w:p>' : result + `<w:p>${ending}</w:p>`;
   }
   let inTextBox = 0;
+  // References of notes found inside text boxes, to follow the outermost drawing in the paragraph that holds it.
+  const hoistedNotes = [];
+  const withHoistedNotes = (drawing) => inTextBox || !hoistedNotes.length ? drawing : drawing + hoistedNotes.splice(0).join('');
   // Each table cell being written, innermost last: its writing width, for objects placed against their column, and
   // whether it holds anything that flows (text, a table, an object in line) for an object to share its space with.
   const cellStack = [];
@@ -752,10 +875,13 @@ export function modelToDocx(model) {
       for (const x of missing) widths[x] = Math.max(1, ((c.width || 7200 * c.colSpan) - known) / missing.length); }
     const total = widths.reduce((a, b) => a + (b || 7200), 0);
     const out = new XmlBuffer();
+    // The editor draws no gap between cells and refuses a table that asks for one (the document opened read-only,
+    // its cells touching all the same). The table is written without it.
+    if (table.cellSpacing > 0) model.warnings.add('Spacing between table cells is not kept; the cells touch.');
     // Hanword places captions on a chosen side; DOCX has no side captions, so top/left go before the table and the rest after.
     const captionFirst = table.caption && (table.captionSide === 'TOP' || table.captionSide === 'LEFT');
     if (captionFirst) out.append(blocksXml(table.caption, owner, depth));
-    out.append(`<w:tbl><w:tblPr><w:tblW w:w="${bounded(twips(total), 1)}" w:type="dxa"/>${['left', 'center', 'right'].includes(table.align) ? val('jc', table.align) : ''}${table.cellSpacing ? `<w:tblCellSpacing w:w="${Math.max(0, twips(table.cellSpacing))}" w:type="dxa"/>` : ''}${borderXml(table.border, 'tblBorders')}${shadeXml(table.border)}<w:tblLayout w:type="fixed"/>${marginXml(table.padding, 'tblCellMar')}</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${bounded(Math.max(1, twips(w || 7200)), 1)}"/>`).join('')}</w:tblGrid>`);
+    out.append(`<w:tbl><w:tblPr><w:tblW w:w="${bounded(twips(total), 1)}" w:type="dxa"/>${['left', 'center', 'right'].includes(table.align) ? val('jc', table.align) : ''}${borderXml(table.border, 'tblBorders', undefined, true, warn)}${shadeXml(table.border)}<w:tblLayout w:type="fixed"/>${marginXml(table.padding, 'tblCellMar')}</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${bounded(Math.max(1, twips(w || 7200)), 1)}"/>`).join('')}</w:tblGrid>`);
     let headerCount = table.repeatHeader ? 1 : 0;
     while (headerCount && headerCount < rows && starts[headerCount].length && starts[headerCount].every((c) => c.header)) headerCount++;
     // A partial vertical merge cannot repeat as a header row. Decorative HWP frames often
@@ -767,7 +893,14 @@ export function modelToDocx(model) {
       // An inline graphic in a vertically merged cell spans the sum of the
       // source rows. Growing its first row to the whole graphic height counts
       // that height twice and can strand a decorative heading on another page.
-      out.append(`<w:tr><w:trPr>${table.cantSplit ? '<w:cantSplit/>' : ''}${height ? `<w:trHeight w:val="${bounded(twips(height), 1)}" w:hRule="${mergedArtwork ? 'exact' : 'atLeast'}"/>` : ''}${y < headerCount ? '<w:tblHeader/>' : ''}</w:trPr>`);
+      // Hanword's cell height takes in the cell's top and bottom margins. A minimum row height in DOCX does not: the
+      // row's largest top and bottom cell margins come on top of it, in the editor as in Word, which made every row
+      // taller by its margins (a millimeter with Hanword's defaults; four rows of Hancom's own render measure 107
+      // pixels where the import measured 123). The margins written for the row's cells are taken off.
+      const marginOf = (c) => !inTextBox && (decorativeGradient(c) || decorativePicture(c)) ? null : c.padding || table.padding;
+      const rowMargin = (side) => Math.max(0, ...grid[y].filter(Boolean).map((c) => twips(Math.max(0, Number(marginOf(c)?.[side]) || 0))));
+      const minimum = mergedArtwork ? twips(height) : twips(height) - rowMargin('top') - rowMargin('bottom');
+      out.append(`<w:tr><w:trPr>${table.cantSplit ? '<w:cantSplit/>' : ''}${height && minimum > 0 ? `<w:trHeight w:val="${bounded(minimum, 1)}" w:hRule="${mergedArtwork ? 'exact' : 'atLeast'}"/>` : ''}${y < headerCount ? '<w:tblHeader/>' : ''}</w:trPr>`);
       for (let x = 0; x < cols;) {
         const c = grid[y][x];
         if (!c) { out.append('<w:tc><w:p/></w:tc>'); x++; continue; }
@@ -775,7 +908,7 @@ export function modelToDocx(model) {
         const gradient = !inTextBox && decorativeGradient(c), pictureCell = !inTextBox && !gradient && decorativePicture(c);
         if (inTextBox && (decorativeGradient(c) || decorativePicture(c))) model.warnings.add('A decorative cell fill inside a text box keeps its base color.');
         const padding = gradient || pictureCell ? { left: 0, top: 0, right: 0, bottom: 0 } : c.padding;
-        out.append(`<w:tc><w:tcPr><w:tcW w:w="${bounded(twips(c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0)), 1)}" w:type="dxa"/>${c.colSpan > 1 ? val('gridSpan', c.colSpan) : ''}${c.rowSpan > 1 ? val('vMerge', continuing ? 'continue' : 'restart') : ''}${borderXml(c.border || table.border, 'tcBorders')}${shadeXml(c.border)}${marginXml(padding, 'tcMar')}${c.direction ? val('textDirection', c.direction) : ''}${val('vAlign', c.align || 'top')}</w:tcPr>`);
+        out.append(`<w:tc><w:tcPr><w:tcW w:w="${bounded(twips(c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0)), 1)}" w:type="dxa"/>${c.colSpan > 1 ? val('gridSpan', c.colSpan) : ''}${c.rowSpan > 1 ? val('vMerge', continuing ? 'continue' : 'restart') : ''}${borderXml(c.border || table.border, 'tcBorders', undefined, true, warn)}${shadeXml(c.border)}${marginXml(padding, 'tcMar')}${c.direction ? val('textDirection', c.direction) : ''}${val('vAlign', c.align || 'top')}</w:tcPr>`);
         // A one-point paragraph mark avoids an empty cell's font metrics
         // increasing the height of a thin decorative rule.
         const inner = c.padding || table.padding || {}, cellWidth = c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
@@ -879,7 +1012,7 @@ export function modelToDocx(model) {
     }
     out += `<w:type w:val="${section.breakType || 'nextPage'}"/><w:pgSz w:w="${Math.max(1, twips(p.width))}" w:h="${Math.max(1, twips(p.height))}"${p.width > p.height ? ' w:orient="landscape"' : ''}/><w:pgMar ${['top', 'right', 'bottom', 'left', 'header', 'footer', 'gutter'].map((s) => `w:${s}="${bounded(twips(p[s]))}"`).join(' ')}/>`;
     // Page borders and line numbers are written for other DOCX readers; the editor does not paint either.
-    if (section.pageBorder?.border) out += `<w:pgBorders w:offsetFrom="${section.pageBorder.fromText ? 'text' : 'page'}">${['top', 'left', 'bottom', 'right'].map((side) => { const line = section.pageBorder.border[side]; return line && line.style !== 'nil' ? `<w:${side} w:val="${xml(line.style)}" w:sz="${borderSize(line.size)}"${borderSpace(section.pageBorder.offset?.[side] ?? 0)} w:color="${xml(line.color || 'auto')}"/>` : ''; }).join('')}</w:pgBorders>`;
+    if (section.pageBorder?.border) out += `<w:pgBorders w:offsetFrom="${section.pageBorder.fromText ? 'text' : 'page'}">${['top', 'left', 'bottom', 'right'].map((side) => { const line = section.pageBorder.border[side]; return line && line.style !== 'nil' ? `<w:${side} w:val="${xml(borderStyle(line.style, warn))}" w:sz="${borderSize(line.size)}"${borderSpace(section.pageBorder.offset?.[side] ?? 0)} w:color="${xml(line.color || 'auto')}"/>` : ''; }).join('')}</w:pgBorders>`;
     // Line numbers are drawn beside the lines (see lineNumberRuns); DOCX line numbering would double them.
     if (section.pageStart || number?.format) out += `<w:pgNumType${section.pageStart ? ` w:start="${Math.max(1, Math.round(section.pageStart))}"` : ''}${number?.format ? ` w:fmt="${xml(docxNumberFormat(number.format))}"` : ''}/>`;
     const count = section.columns || 1, sizes = section.columnSizes || [];
@@ -922,7 +1055,9 @@ export function modelToDocx(model) {
       lineNumbering = { ...section.lineNumbers, countBy: Math.max(1, section.lineNumbers.countBy || 1), start: Math.max(1, section.lineNumbers.start || 1), previousY: undefined };
       lineNumbering.n = previous && section.lineNumbers.restart === 'continuous' ? previous.n : lineNumbering.start - 1;
     } else lineNumbering = null;
+    inBody = true;
     const blocks = blocksXml(section.blocks, 'document', 0, bodyStory);
+    inBody = false;
     const sect = sectionXml(section);
     if (i === model.sections.length - 1) {
       body.append(blocks);
@@ -939,7 +1074,7 @@ export function modelToDocx(model) {
     const padded = (levels) => { const out = [...levels]; while (out.length && out.length < 9) out.push({ ...out.at(-1), level: out.length }); return out; };
     for (const { id, levels } of lists.values()) numbering.append(`<w:abstractNum w:abstractNumId="${id}">${val('multiLevelType', 'multilevel')}${joinXml(padded(levels), (l) => {
       const pattern = (l.text || `^${l.level + 1}.`).replace(/\^([1-9])/g, '%$1').replace(/\^[nN]/g, (s) => Array.from({ length: l.level + 1 }, (_, i) => `%${i + 1}`).join('.') + (s === '^N' ? '.' : ''));
-      return `<w:lvl w:ilvl="${l.level}">${val('start', l.start || 1)}${val('numFmt', docxNumberFormat(l.format))}${val('lvlText', pattern)}${val('lvlJc', l.align || 'left')}${model.chars[l.char] ? runProperties(model.chars[l.char]) : ''}</w:lvl>`;
+      return `<w:lvl w:ilvl="${l.level}">${val('start', l.start || 1)}${val('numFmt', docxNumberFormat(l.format))}${val('lvlText', pattern)}${val('lvlJc', l.align || 'left')}${model.chars[l.char] ? runProperties(labelShape(model.chars[l.char]), { label: true }) : ''}</w:lvl>`;
     })}</w:abstractNum>`);
     for (const { id } of lists.values()) numbering.append(`<w:num w:numId="${id}">${val('abstractNumId', id)}</w:num>`);
     addPart('numbering', 'numbering', numbering.finish(), 'numbering'); rel('document', 'numbering', 'numbering.xml');

@@ -250,6 +250,30 @@ describe('Hanword section and table fidelity', () => {
     expect(elements(doc, 'srgbClr').map((c) => c.getAttribute('val'))).toEqual(['ffddee', '112233']);
     expect(elements(doc, 'extent')[0].getAttribute('cx')).toBe('1524000');
   });
+  // The object header of a turned binary object holds the box around it, which Hanword places; the shape component
+  // holds the object before turning. Placed at the box's corner, a turned shape sat up and left of its place.
+  it('centers a turned binary object in the box its header places', () => {
+    const component = concat(Buffer.from('$rec').reverse(), new Uint8Array(12), u32(9000), u32(3000), u32(9000), u32(3000), u32(0), u16(30), new Uint8Array(8), u16(0), new Uint8Array(48), u32(0), u32(100), u32(1), [0], u32(0));
+    // Not in line; placed against the paper (the header's flags are zero), in front of the text.
+    const header = concat(u32(3 << 21), u32(27951), u32(29853), u32(9294), u32(7098), u32(0), new Uint8Array(8));
+    const model = parseHwp5(hwp({ sections: [paragraph(controlText(11, 'gso '), { children: [concat(ctrl('gso ', header), record(76, 2, component), record(79, 3, concat([0], new Uint8Array(32))))] })] }));
+    const shape = model.sections[0].blocks[0].runs.find((r) => r.kind === 'shape');
+    expect([shape.width, shape.height, shape.bounds]).toEqual([9000, 3000, { width: 9294, height: 7098 }]);
+    const doc = parse(xmlFiles(model)['word/document.xml']);
+    expect(elements(doc, 'posOffset').map((p) => Number(p.textContent) / 127)).toEqual([29853 + (9294 - 9000) / 2, 27951 + (7098 - 3000) / 2]);
+    expect(elements(doc, 'extent')[0].getAttribute('cx')).toBe(String(9000 * 127));
+  });
+  // An object dragged through itself stores a negative current size (seen as -17717 beside a header of 17717).
+  it('takes the magnitude of a negative binary object size', () => {
+    const i32 = (value) => u32(value >>> 0);
+    const component = concat(Buffer.from('$rec').reverse(), new Uint8Array(12), u32(79380), u32(46260), i32(-17717), i32(-9266), u32(0), u16(0), new Uint8Array(8), u16(0), new Uint8Array(48), u32(0), u32(100), u32(1), [0], u32(0));
+    const header = concat(u32(1), new Uint8Array(8), u32(17717), u32(9266));
+    const model = parseHwp5(hwp({ sections: [paragraph(controlText(11, 'gso '), { children: [concat(ctrl('gso ', header), record(76, 2, component), record(79, 3, concat([0], new Uint8Array(32))))] })] }));
+    const shape = model.sections[0].blocks[0].runs.find((r) => r.kind === 'shape');
+    expect([shape.width, shape.height, shape.flipH, shape.flipV]).toEqual([17717, 9266, false, false]);
+    const doc = parse(xmlFiles(model)['word/document.xml']);
+    expect([elements(doc, 'extent')[0].getAttribute('cx'), elements(doc, 'extent')[0].getAttribute('cy')]).toEqual([String(17717 * 127), String(9266 * 127)]);
+  });
   it('uses intrinsic raster size for binary cropping even when the picture is resized', () => {
     const png = pngImage(400, 200);
     const picture = concat(ctrl('gso ', concat(u32(1), new Uint8Array(8), u32(7200), u32(3600))), record(85, 2, concat(new Uint8Array(44), u32(7500), u32(1500), u32(22500), u32(13500), new Uint8Array(11), u16(1))));
@@ -314,13 +338,31 @@ describe('Hanword section and table fidelity', () => {
   });
   it('preserves table padding inheritance, minimum heights and vertical cell text', () => {
     const table = '<hp:tbl rowCnt="1" colCnt="1" cellSpacing="100" pageBreak="NONE"><hp:inMargin left="500" right="500" top="200" bottom="200"/><hp:tr><hp:tc hasMargin="0"><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="12000" height="3000"/><hp:cellMargin left="0"/><hp:subList textDirection="VERTICAL">' + ptext('cell') + '</hp:subList></hp:tc></hp:tr></hp:tbl>';
-    const doc = parse(xmlFiles(parseHwpx(hwpx({ sections: [content(table)] })))['word/document.xml']);
+    const model = parseHwpx(hwpx({ sections: [content(table)] })), doc = parse(xmlFiles(model)['word/document.xml']);
     expect(elements(doc, 'tcMar')).toHaveLength(0);
-    expect(attr(elements(doc, 'trHeight')[0], 'val')).toBe('600');
+    // The cell is 3000 units (600 twips) tall with its 200-unit top and bottom margins, which a DOCX row adds itself.
+    expect(attr(elements(doc, 'trHeight')[0], 'val')).toBe('520');
     expect(attr(elements(doc, 'trHeight')[0], 'hRule')).toBe('atLeast');
-    expect(attr(elements(doc, 'tblCellSpacing')[0], 'w')).toBe('20');
+    // The editor draws no gap between cells and opens a table that asks for one read-only: it is read and reported, not written.
+    expect(model.sections[0].blocks.flatMap((b) => b.runs || [b]).find((r) => r.kind === 'table').cellSpacing).toBe(100);
+    expect(elements(doc, 'tblCellSpacing')).toHaveLength(0);
+    expect([...model.warnings]).toContain('Spacing between table cells is not kept; the cells touch.');
     expect(attr(elements(doc, 'textDirection')[0], 'val')).toBe('tbRl');
     expect(elements(doc, 'cantSplit')).toHaveLength(1);
+  });
+  // Hanword's cell height takes in the cell's margins; a DOCX minimum row height has the row's largest top and bottom
+  // cell margins added to it. Written unchanged, every row grew by its margins: a millimeter with Hanword's defaults.
+  it('writes a minimum row height without the margins the row adds to it', () => {
+    const tc = (col, row, height, margin = '') => `<hp:tc hasMargin="${margin ? 1 : 0}"><hp:cellAddr colAddr="${col}" rowAddr="${row}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="6000" height="${height}"/>${margin}<hp:subList>${ptext('cell')}</hp:subList></hp:tc>`;
+    const table = `<hp:tbl rowCnt="3" colCnt="2"><hp:inMargin left="510" right="510" top="140" bottom="145"/>`
+      + `<hp:tr>${tc(0, 0, 2040)}${tc(1, 0, 2040)}</hp:tr>`
+      + `<hp:tr>${tc(0, 1, 2040)}${tc(1, 1, 2040, '<hp:cellMargin left="100" right="100" top="500" bottom="20"/>')}</hp:tr>`
+      + `<hp:tr>${tc(0, 2, 250)}${tc(1, 2, 250)}</hp:tr></hp:tbl>`;
+    const doc = parse(xmlFiles(parseHwpx(hwpx({ sections: [content(table)] })))['word/document.xml']);
+    const heights = elements(doc, 'tr').map((tr) => { const height = elements(tr, 'trHeight')[0]; return height ? `${attr(height, 'hRule')}:${attr(height, 'val')}` : null; });
+    // 2040 units are 408 twips; the margins are 28 and 29 twips, and 100 above the second row's own-margin cell.
+    // The last row is no taller than its margins, so they alone set its height.
+    expect(heights).toEqual([`atLeast:${408 - 28 - 29}`, `atLeast:${408 - 100 - 29}`, null]);
   });
   it('preserves binary page number placement and restart', () => {
     const model = parseHwp5(hwp({ sections: [paragraph('body', { children: [ctrl('pgnp', concat(u32(5 << 8 | 3), u16(0), u16(45), u16(45), u16(45))), ctrl('nwno', concat(u32(0), u16(12)))] })] }));
@@ -382,7 +424,14 @@ describe('line spacing bounds', () => {
     para.line = -2147483648; para.lineType = 2;
     expect(xmlFiles(model)['word/document.xml']).toContain('w:line="1" w:lineRule="atLeast"');
     para.line = 2147483647; para.lineType = 1;
-    expect(xmlFiles(model)['word/document.xml']).toContain('w:line="31680" w:lineRule="exact"');
+    // A fixed line height stops at the 600 pt the editor takes; what it loses goes below the paragraph, up to as much again.
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="12000" w:line="12000" w:lineRule="exact"');
+    para.line = 64000;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="800" w:line="12000" w:lineRule="exact"');
+    para.line = 60000;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="0" w:line="12000" w:lineRule="exact"');
+    para.line = 900; para.lineType = 0;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:line="1200" w:lineRule="auto"');
     para.line = 160; para.lineType = 0;
     expect(xmlFiles(model)['word/document.xml']).toContain('w:line="384" w:lineRule="auto"');
   });

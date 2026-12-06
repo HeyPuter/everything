@@ -48,6 +48,47 @@ describe('Hanword object placement', () => {
     const doc = documentOf(body(cell));
     expect(positions(doc)).toEqual([[`column:${20000 - 500 - 500 - 6000 - 1000}`, 'paragraph:0']]);
   });
+  // Hanword makes a paragraph that holds only a top-and-bottom object as tall as the object: the next paragraph starts
+  // at the object's bottom in the layouts it records. A full empty line below every picture pushed pages apart.
+  const lineOf = (paragraph) => { const spacing = elements(paragraph, 'spacing')[0]; return spacing ? `${spacing.getAttribute('w:lineRule')}:${spacing.getAttribute('w:line')}` : null; };
+  const anchorParagraph = (doc) => elements(doc, 'p').find((p) => elements(p, 'anchor').length && !elements(p, 'txbxContent').length);
+  it('gives a paragraph holding only a top-and-bottom object no line of its own', () => {
+    const doc = documentOf([`<hp:p><hp:run>${SECTION}</hp:run></hp:p><hp:p><hp:run>${rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'TOP_AND_BOTTOM')}</hp:run></hp:p><hp:p><hp:run><hp:t>After</hp:t></hp:run></hp:p>`]);
+    const paragraph = anchorParagraph(doc);
+    expect(lineOf(paragraph)).toBe('exact:20');
+    expect(elements(elements(paragraph, 'pPr')[0], 'sz')[0].getAttribute('w:val')).toBe('2');
+    expect(elements(paragraph, 'wrapTopAndBottom')).toHaveLength(1);
+  });
+  it.each([
+    ['text beside the object', rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'TOP_AND_BOTTOM') + '<hp:t>Caption</hp:t>'],
+    ['square wrapping', rect('horzRelTo="COLUMN" vertRelTo="PARA"', 'SQUARE')],
+    ['an object in front of the text', rect('horzRelTo="COLUMN" vertRelTo="PARA"')],
+    ['an object placed on the page', rect('horzRelTo="PAGE" vertRelTo="PAGE" vertOffset="3000"', 'TOP_AND_BOTTOM')],
+  ])('keeps the line of a paragraph with %s', (_, content) => {
+    const doc = documentOf([`<hp:p><hp:run>${SECTION}</hp:run></hp:p><hp:p><hp:run>${content}</hp:run></hp:p>`]);
+    expect(lineOf(anchorParagraph(doc))).not.toBe('exact:20');
+  });
+  // Hanword places the box around a turned object (HWPX sz, the binary object header); the object's own size is the
+  // one before turning (curSz, the shape component). A DOCX frame is the object before turning, with the same center.
+  // Hancom's render of a 9000 by 3000 rectangle turned 30 degrees: HWPX drew it at the box's size, binary off its place.
+  const turnedRect = (angle, own, box, pos) => `<hp:rect textWrap="IN_FRONT_OF_TEXT"><hp:orgSz width="${own[0]}" height="${own[1]}"/><hp:curSz width="${own[0]}" height="${own[1]}"/><hp:rotationInfo angle="${angle}" centerX="0" centerY="0"/><hp:sz width="${box[0]}" height="${box[1]}"/><hp:pos treatAsChar="0" ${pos}/><hp:lineShape width="100" color="#000000"/></hp:rect>`;
+  const extents = (doc) => elements(doc, 'anchor').map((anchor) => { const e = elements(anchor, 'extent')[0]; return [Number(e.getAttribute('cx')) / EMU, Number(e.getAttribute('cy')) / EMU]; });
+  it('writes a turned HWPX object at its own size, centered in the box Hanword places', () => {
+    const doc = documentOf(body(turnedRect(30, [9000, 3000], [9294, 7098], 'horzRelTo="PAPER" horzOffset="29853" vertRelTo="PAPER" vertOffset="27951"')));
+    expect(extents(doc)).toEqual([[9000, 3000]]);
+    expect(positions(doc)).toEqual([[`page:${29853 + (9294 - 9000) / 2}`, `page:${27951 + (7098 - 3000) / 2}`]]);
+    expect(elements(doc, 'xfrm')[0].getAttribute('rot')).toBe(String(30 * 60000));
+  });
+  it('aligns the box around a turned object, not the object before turning', () => {
+    const doc = documentOf(body(turnedRect(90, [9000, 3000], [3000, 9000], 'horzRelTo="PAGE" horzAlign="RIGHT" horzOffset="1000" vertRelTo="PAGE" vertOffset="2000"')));
+    // The box ends 1000 units before the right margin of the 42520-unit text area; the frame is 3000 units wider on each side.
+    expect(positions(doc)).toEqual([[`margin:${42520 - 3000 - 1000 - 3000}`, `margin:${2000 + 3000}`]]);
+  });
+  it('keeps the recorded size of an object whose sizes do not describe a turned box', () => {
+    const doc = documentOf(body(turnedRect(30, [9000, 3000], [9000, 3000], 'horzRelTo="PAPER" horzOffset="1000" vertRelTo="PAPER" vertOffset="2000"'), turnedRect(0, [4000, 2000], [8000, 4000], 'horzRelTo="PAPER" horzOffset="1000" vertRelTo="PAPER" vertOffset="9000"')));
+    expect(extents(doc)).toEqual([[9000, 3000], [8000, 4000]]);
+    expect(positions(doc)).toEqual([['page:1000', 'page:2000'], ['page:1000', 'page:9000']]);
+  });
   it('keeps a page-wide band beside a top-and-bottom object offset from the right margin', () => {
     const doc = documentOf(body(rect('horzRelTo="PAGE" horzAlign="RIGHT" horzOffset="5000" vertRelTo="PAGE" vertOffset="2000"', 'TOP_AND_BOTTOM')));
     const anchor = elements(doc, 'anchor')[0];
