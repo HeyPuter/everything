@@ -39,6 +39,58 @@ describe('converted Hanword drawings open for editing', () => {
     expectEditable(pkg);
     expect(xml()).toContain('layoutInCell="1"');
   });
+  // The editor places an object in a table cell at a position only. A wrapped one (in real files, nearly always a
+  // picture alone in its cell) made the whole document a read-only preview that often left the object out.
+  const cell = (content, width = 20000) => `<hp:tbl rowCnt="1" colCnt="1"><hp:inMargin left="500" right="500" top="100" bottom="100"/><hp:tr><hp:tc><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="${width}" height="9000"/><hp:subList>${content}</hp:subList></hp:tc></hp:tr></hp:tbl>`;
+  const para = (...content) => `<hp:p><hp:run>${content.join('')}</hp:run></hp:p>`;
+  const anchors = (xml) => [...xml.matchAll(/<wp:anchor [^]*?<\/wp:anchor>/g)].map(([anchor]) => ({
+    wrap: /<wp:wrap(\w+)/.exec(anchor)[1],
+    h: /<wp:positionH relativeFrom="(\w+)">(?:<wp:posOffset>(-?\d+)|<wp:align>(\w+))/.exec(anchor).slice(1).filter((v) => v !== undefined).map((v, i) => i && /^-?\d+$/.test(v) ? Number(v) / 127 : v),
+    v: /<wp:positionV relativeFrom="(\w+)">(?:<wp:posOffset>(-?\d+)|<wp:align>(\w+))/.exec(anchor).slice(1).filter((v) => v !== undefined).map((v, i) => i && /^-?\d+$/.test(v) ? Number(v) / 127 : v),
+  }));
+  it.each([
+    ['SQUARE', 'horzRelTo="COLUMN" horzOffset="1500" vertRelTo="PARA" vertOffset="700"', ['column', 1500], ['paragraph', 700]],
+    ['TOP_AND_BOTTOM', 'horzRelTo="COLUMN" vertRelTo="PARA"', ['column', 0], ['paragraph', 0]],
+    // The cell leaves 19000 units between its margins; the object is 7200 wide.
+    ['TOP_AND_BOTTOM', 'horzRelTo="COLUMN" horzAlign="CENTER" vertRelTo="PARA"', ['column', (19000 - 7200) / 2], ['paragraph', 0]],
+    ['SQUARE', 'horzRelTo="COLUMN" horzAlign="RIGHT" vertRelTo="PARA" vertOffset="300"', ['column', 19000 - 7200], ['paragraph', 300]],
+    ['IN_FRONT_OF_TEXT', 'horzRelTo="COLUMN" horzAlign="CENTER" vertRelTo="PARA"', ['column', (19000 - 7200) / 2], ['paragraph', 0]],
+  ])('keeps a %s object alone in a table cell at its place: %s', async (wrap, pos, h, v) => {
+    const { pkg, xml, warnings } = await converted(body(cell(para(rect(wrap, pos)))));
+    expectEditable(pkg);
+    expect(anchors(xml())).toEqual([{ wrap: 'None', h, v }]);
+    expect(warnings.join(' ')).not.toContain('in line with the text');
+  });
+  it('keeps several wrapped objects in a cell without text at their places', async () => {
+    const pos = (x) => `horzRelTo="COLUMN" horzOffset="${x}" vertRelTo="PARA" vertOffset="200"`;
+    const { pkg, xml } = await converted(body(cell(para(rect('SQUARE', pos(0)), rect('TOP_AND_BOTTOM', pos(9000))) + para())));
+    expectEditable(pkg);
+    expect(anchors(xml()).map((a) => [a.wrap, ...a.h])).toEqual([['None', 'column', 0], ['None', 'column', 9000]]);
+  });
+  it.each([
+    ['text in its paragraph', (shape) => para(shape, '<hp:t>Beside the object</hp:t>')],
+    ['text in another paragraph of the cell', (shape) => para(shape) + para('<hp:t>Below the object</hp:t>')],
+    ['a table in the cell', (shape) => para(shape) + para(cell(para('<hp:t>Inner</hp:t>'), 9000))],
+  ])('puts a wrapped object in line in a cell with %s', async (_, content) => {
+    const { pkg, xml, warnings } = await converted(body(cell(content(rect('SQUARE', 'horzRelTo="COLUMN" horzOffset="1500" vertRelTo="PARA" vertOffset="700"')))));
+    expectEditable(pkg);
+    // Text has to keep clear of the object, which the editor does in a cell only for an object on the line.
+    expect(xml()).not.toContain('<wp:anchor');
+    expect(xml().match(/<wp:inline /g)).toHaveLength(1);
+    expect(warnings).toContain('Objects that text wraps around inside table cells are placed in line with the text.');
+  });
+  it('leaves an object behind or in front of the text of a cell where it is', async () => {
+    const { pkg, xml, warnings } = await converted(body(cell(para(rect('BEHIND_TEXT', 'horzRelTo="COLUMN" horzOffset="1500" vertRelTo="PARA" vertOffset="700"'), '<hp:t>Over the object</hp:t>'))));
+    expectEditable(pkg);
+    expect(anchors(xml())).toEqual([{ wrap: 'None', h: ['column', 1500], v: ['paragraph', 700] }]);
+    expect(xml()).toContain('behindDoc="1"');
+    expect(warnings.join(' ')).not.toContain('in line with the text');
+  });
+  it('keeps wrapping for an object outside tables', async () => {
+    const { pkg, xml } = await converted(body(rect('SQUARE', 'horzRelTo="COLUMN" horzOffset="1500" vertRelTo="PARA" vertOffset="700"'), cell(para('<hp:t>Cell</hp:t>'))));
+    expectEditable(pkg);
+    expect(anchors(xml())).toEqual([{ wrap: 'Square', h: ['column', 1500], v: ['paragraph', 700] }]);
+  });
   // The editor reads left, center and right alignment only: inside and outside (the binding side and the outer side)
   // made the document a read-only preview. They are left and right on a right-hand page.
   it.each([

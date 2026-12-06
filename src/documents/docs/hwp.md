@@ -528,3 +528,12 @@ each cause and opens the result with the editor's reader.
   has no editable form in the editor: a file using it opened as a read-only
   preview (pyhwp `aligns.hwp`). It is written as left and right, top and
   bottom — what it means on a right-hand page — with a conversion note.
+- The editor places an object in a table cell at a position only, with no
+  text wrapping around it. A wrapped object in a cell — in 480 sampled files
+  nearly always a picture alone in its cell — made the whole import a
+  read-only preview, usually without the object. In a cell that holds nothing
+  that flows, there is no text to wrap: the object keeps its exact place with
+  wrapping off, its position written as offsets from the cell (an alignment
+  becomes the offset it stands for). Beside text, a table or an object in
+  line, it joins the line instead so nothing is hidden under it, with a
+  conversion note. `noori.hwp` renders the same as before and is editable.

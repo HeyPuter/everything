@@ -345,7 +345,7 @@ export function modelToDocx(model) {
     if (base === 'page') return p.width;
     if (base === 'margin') return text;
     // Inside a table cell, the cell's writing width is the column.
-    if (cellSpans.length) return cellSpans.at(-1);
+    if (currentCell()) return currentCell().width;
     const count = currentSection?.columns || 1, sizes = currentSection?.columnSizes || [];
     if (count === 1) return text;
     if (sizes.length === count && sizes.every((c) => c.width > 0 && c.gap >= 0)) return null;
@@ -393,13 +393,29 @@ export function modelToDocx(model) {
     // The editor and Word take square wrapping distances up to 22 inches (20,116,800 EMU).
     return [distances.left, distances.right].every((n) => Number.isFinite(n) && n * 127 <= 20116800) ? distances : null;
   }
+  /**
+   * An object that text wraps around, in a table cell. The editor places an object in a cell at a position only: with
+   * wrapping it opened the whole file as a read-only preview, often without the object. In a cell holding nothing
+   * that flows (the usual case: a picture alone in its cell) there is no text to wrap, so the object keeps its exact
+   * place with wrapping off. Beside text or a table it joins the line instead, where nothing can hide under it.
+   */
+  function cellPlacement(run) {
+    const layout = run.layout, cell = !inTextBox && currentCell();
+    if (!layout || !cell || !['square', 'topAndBottom'].includes(layout.wrap)) return run;
+    if (!cell.flow) return { ...run, layout: { ...layout, wrap: 'none', behind: false, overlap: true } };
+    model.warnings.add('Objects that text wraps around inside table cells are placed in line with the text.');
+    return { ...run, layout: null };
+  }
   function drawing(run, id, graphic) {
+    run = cellPlacement(run);
     const cx = extent(run.width), cy = extent(run.height);
-    const layout = run.layout, type = layout ? 'anchor' : 'inline';
+    const layout = run.layout, type = layout ? 'anchor' : 'inline', cell = currentCell();
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
     const distances = ['top', 'bottom', 'left', 'right'].map((side) => `dist${side[0].toUpperCase()}="${Math.max(0, Math.min(4294967295, Math.round(margin(side) * 127)))}"`).join(' ');
     const position = (axis, relative, offset, align, size) => {
-      const placed = anchorPosition(axis, relative, align, offset, size);
+      let placed = anchorPosition(axis, relative, align, offset, size);
+      // The editor places an object against its table cell by offsets alone.
+      if (placed.align && cell && axis === 'H' && relative === 'column' && size >= 0) placed = { offset: placed.align === 'center' ? (cell.width - size) / 2 : cell.width - size };
       const emu = Math.round((placed.offset || 0) * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
       if (emu !== bounded) model.warnings.add('A drawing position exceeds the supported DOCX range and was limited.');
       return `<wp:position${axis} relativeFrom="${xml(relative)}">${placed.align ? `<wp:align>${placed.align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;
@@ -702,8 +718,15 @@ export function modelToDocx(model) {
     return !ending ? result : result.endsWith('</w:p>') ? result.slice(0, -6) + ending + '</w:p>' : result + `<w:p>${ending}</w:p>`;
   }
   let inTextBox = 0;
-  // The writing width of each table cell being written, innermost last, for objects placed against their column.
-  const cellSpans = [];
+  // Each table cell being written, innermost last: its writing width, for objects placed against their column, and
+  // whether it holds anything that flows (text, a table, an object in line) for an object to share its space with.
+  const cellStack = [];
+  // The cell whose paragraphs are being written; none inside a text box, whose own frame holds its paragraphs.
+  const currentCell = () => { const cell = cellStack.at(-1); return cell && cell.textBox === inTextBox ? cell : null; };
+  const anchored = (run) => ['image', 'shape', 'group'].includes(run.kind) && !!run.layout;
+  const MARKS = ['bookmark', 'pageHiding', 'revisionStart', 'revisionEnd', 'fieldStart', 'fieldEnd'];
+  const flows = (items) => (items || []).some((item) => item.kind === 'p' ? flows(item.runs) : item.kind === 'blocks' ? flows(item.blocks)
+    : item.kind === 'text' ? /\S/.test(item.text || '') : !anchored(item) && !MARKS.includes(item.kind));
   /** The editor paints no diagonal cell borders; anchored lines across the cell stand in for them. */
   function withDiagonals(c, table) {
     const border = c.border || table.border, diagonals = [['tl2br', false], ['tr2bl', true]].filter(([key]) => border?.[key] && border[key].style !== 'nil');
@@ -756,13 +779,13 @@ export function modelToDocx(model) {
         // A one-point paragraph mark avoids an empty cell's font metrics
         // increasing the height of a thin decorative rule.
         const inner = c.padding || table.padding || {}, cellWidth = c.width || widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
-        cellSpans.push(Math.max(0, cellWidth - (Number(inner.left) || 0) - (Number(inner.right) || 0)));
+        cellStack.push({ width: Math.max(0, cellWidth - (Number(inner.left) || 0) - (Number(inner.right) || 0)), flow: flows(c.blocks), textBox: inTextBox });
         let content;
         try {
           content = continuing ? '' : gradient || pictureCell
             ? `<w:p><w:pPr>${paragraphProperties({ line: c.height, lineType: 1 })}${runProperties({ size: 100 })}</w:pPr>${picture(gradient ? gradientPicture(c) : { ...c.pictureFill, width: c.width, height: c.height }, owner)}</w:p>`
             : blocksXml(withDiagonals(c, table), owner, depth);
-        } finally { cellSpans.pop(); }
+        } finally { cellStack.pop(); }
         out.append(content + (!content || !content.endsWith('</w:p>') ? '<w:p/>' : '') + '</w:tc>'); x += c.colSpan;
       }
       out.append('</w:tr>');
