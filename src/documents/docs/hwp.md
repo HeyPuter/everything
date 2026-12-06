@@ -609,3 +609,23 @@ each cause and opens the result with the editor's reader.
   its side margins) keeps its place with text above and below it; any other
   joins the line, as a decorated initial does. Objects in table cells and
   text boxes, and headers, footers and notes, follow their own rules.
+- Seven of Hanword's border line types have no counterpart the editor
+  draws (thin-thick-thin, wave, double wave and the four 3D lines); one on
+  any cell, paragraph or page border made the document read-only. The
+  model keeps the source type; the writer puts the nearest line the editor
+  draws in its place (triple, single or double) and reports it.
+- The editor breaks no page inside a table cell, and its read-only preview
+  ignored such a break too. A page break on a cell paragraph is left out,
+  with a warning.
+- Paragraph spacing and fixed line heights stop at 600 pt and line spacing
+  at five lines, the most the editor takes (a recorded 640 pt line made a
+  document read-only). What a fixed line height loses is added below the
+  paragraph.
+- A list level written with its own character shape stated a
+  complex-script size, beside which the editor refuses a symbol label such
+  as "○" or "□". Levels no longer state it; text runs still do.
+- Known gap: a numbered paragraph that lands beside a square-wrapped object
+  leaving it no room ("The list label leaves no writing space") still opens
+  read-only. Writing such an object so that text only goes above and below
+  it (as Hancom lays it out) made the editor's layout of a 100-page report
+  fail to settle, so the wrapping is written as it is.

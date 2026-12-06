@@ -57,6 +57,64 @@ describe('converted Hanword text opens for editing', () => {
   });
 });
 
+describe('converted Hanword borders, breaks and spacing open for editing', () => {
+  // The editor draws plain, dashed, double and thin-thick lines; any other line type made the document read-only.
+  const framed = (type, where) => {
+    const header = `<hh:borderFill id="1">${['left', 'right', 'top', 'bottom'].map((side) => `<hh:${side}Border type="${type}" width="0.5 mm" color="#000000"/>`).join('')}</hh:borderFill><hh:paraPr id="0"/><hh:paraPr id="1"><hh:border borderFillIDRef="1"/></hh:paraPr>`;
+    const table = '<hp:tbl rowCnt="1" colCnt="1" borderFillIDRef="1"><hp:tr><hp:tc borderFillIDRef="1"><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="9000" height="1500"/><hp:subList><hp:p><hp:run><hp:t>cell</hp:t></hp:run></hp:p></hp:subList></hp:tc></hp:tr></hp:tbl>';
+    return hwpx({ header, sections: [where === 'cell' ? `<hp:p paraPrIDRef="0"><hp:run>${table}</hp:run></hp:p>` : '<hp:p paraPrIDRef="1"><hp:run><hp:t>framed</hp:t></hp:run></hp:p>'] });
+  };
+  it.each([
+    ['SLIM_THICK_SLIM', 'triple'], ['WAVE', 'single'], ['DOUBLE_WAVE', 'double'], ['THICK_3D', 'single'], ['THICK_3D_REV', 'single'], ['SOLID_3D', 'single'], ['SOLID_3D_REV', 'single'],
+  ])('writes a %s border as a %s line, on a cell and on a paragraph', async (type, style) => {
+    for (const [where, tag] of [['cell', 'tcBorders'], ['paragraph', 'pBdr']]) {
+      const { pkg, xml, warnings } = await converted(framed(type, where));
+      expectEditable(pkg);
+      expect(new RegExp(`<w:${tag}><w:top w:val="${style}" `).test(xml())).toBe(true);
+      expect(warnings).toContain('Wavy, 3D and thin-thick-thin border lines are drawn as the nearest plain, double or triple line.');
+    }
+  });
+  it('keeps the line types the editor draws, without a warning', async () => {
+    const { pkg, xml, warnings } = await converted(framed('SLIM_THICK', 'cell'));
+    expectEditable(pkg);
+    expect(xml()).toContain('<w:tcBorders><w:top w:val="thinThickSmallGap" ');
+    expect(warnings.join(' ')).not.toContain('border lines');
+  });
+  // The editor breaks no page inside a table cell; its read-only preview ignored the break as well.
+  it('opens a table whose cell paragraph asks for a page break', async () => {
+    const cellText = (text, more = '') => `<hp:p${more}><hp:run><hp:t>${text}</hp:t></hp:run></hp:p>`;
+    const table = `<hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="9000" height="1500"/><hp:subList>${cellText('first')}${cellText('second', ' pageBreak="1"')}</hp:subList></hp:tc></hp:tr></hp:tbl>`;
+    const { pkg, xml, warnings } = await converted(hwpx({ sections: [`<hp:p><hp:run>${table}</hp:run></hp:p><hp:p pageBreak="1"><hp:run><hp:t>next page</hp:t></hp:run></hp:p>`] }));
+    expectEditable(pkg);
+    const cell = /<w:tc>.*<\/w:tc>/.exec(xml())[0];
+    expect(cell).not.toContain('<w:pageBreakBefore w:val="1"/>');
+    expect(cell).toContain('>second</w:t>');
+    // The break of a body paragraph stays.
+    expect(xml().slice(xml().indexOf('</w:tbl>'))).toContain('<w:pageBreakBefore w:val="1"/>');
+    expect(warnings).toContain('Page breaks inside table cells are not kept.');
+  });
+  // The editor takes paragraph spacing up to 600 pt and line spacing up to five lines.
+  it('opens paragraphs whose spacing is beyond what the editor takes', async () => {
+    const header = '<hh:paraPr id="0"><hh:margin><hh:prev value="70000" unit="HWPUNIT"/><hh:next value="70000" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="800"/></hh:paraPr><hh:paraPr id="1"><hh:lineSpacing type="FIXED" value="64000"/></hh:paraPr>';
+    const { pkg, xml } = await converted(hwpx({ header, sections: ['<hp:p paraPrIDRef="0"><hp:run><hp:t>far apart</hp:t></hp:run></hp:p><hp:p paraPrIDRef="1"><hp:run><hp:t>tall line</hp:t></hp:run></hp:p>'] }));
+    expectEditable(pkg);
+    expect(xml()).toContain('<w:spacing w:before="12000" w:after="12000" w:line="1200" w:lineRule="auto"/>');
+    expect(xml()).toContain('w:after="800" w:line="12000" w:lineRule="exact"/>');
+  });
+  // With a complex-script size beside it, the editor refuses a symbol such as "○" as a list label.
+  it('opens a list whose label is a symbol with a character shape', async () => {
+    const header = '<hh:charPr id="0" height="1000" textColor="#000000"/><hh:numbering id="1" start="1"><hh:paraHead start="1" level="1" numFormat="DIGIT" charPrIDRef="0">○</hh:paraHead></hh:numbering><hh:paraPr id="0"/><hh:paraPr id="1"><hh:heading type="NUMBER" idRef="1" level="0"/></hh:paraPr>';
+    const { pkg, xml } = await converted(hwpx({ header, sections: ['<hp:p paraPrIDRef="1"><hp:run charPrIDRef="0"><hp:t>item</hp:t></hp:run></hp:p>'] }));
+    expectEditable(pkg);
+    const level = /<w:lvl w:ilvl="0">.*?<\/w:lvl>/.exec(xml('word/numbering.xml'))[0];
+    expect(level).toContain('<w:lvlText w:val="○"/>');
+    expect(level).toContain('<w:sz w:val="20"/>');
+    expect(level).not.toContain('w:szCs');
+    // Text runs keep both sizes.
+    expect(xml()).toContain('<w:sz w:val="20"/><w:szCs w:val="20"/>');
+  });
+});
+
 describe('converted Hanword columns open for editing', () => {
   // The editor lays out no text beside an object in a section of two or more columns: one square-wrapped object
   // there made the whole document a read-only preview of unformatted text.

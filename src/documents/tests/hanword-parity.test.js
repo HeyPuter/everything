@@ -64,7 +64,8 @@ describe('Hanword border styles', () => {
     const header = `<hh:borderFill id="1"><hh:slash type="CENTER"/><hh:backSlash type="NONE"/><hh:leftBorder type="SLIM_THICK" width="0.5 mm" color="#FF0000"/><hh:rightBorder type="LONG_DASH" width="0.12 mm" color="#000000"/><hh:topBorder type="THICK_3D" width="0.12 mm" color="#000000"/><hh:bottomBorder type="DOUBLE_WAVE" width="0.12 mm" color="#000000"/><hh:diagonal type="SOLID" width="0.12 mm" color="#0000FF"/></hh:borderFill>${HEADER.replace('<hh:paraPr id="0" tabPrIDRef="0"/>', '<hh:paraPr id="0"><hh:border borderFillIDRef="1"/></hh:paraPr>')}`;
     const doc = parse(files(parseHwpx(hwpx({ header, sections: [run(cell(ptext('cell'), 1))] })))['word/document.xml']);
     const borders = (tag) => Object.fromEntries([...elements(doc, tag)[0].children].map((c) => [c.localName, attr(c, 'val')]));
-    expect(borders('tcBorders')).toEqual({ top: 'threeDEmboss', left: 'thinThickSmallGap', bottom: 'doubleWave', right: 'dashed', tr2bl: 'single' });
+    // The 3D and wavy lines are read as such (see the binary test below) and written as the nearest line the editor draws.
+    expect(borders('tcBorders')).toEqual({ top: 'single', left: 'thinThickSmallGap', bottom: 'double', right: 'dashed', tr2bl: 'single' });
     expect(attr(elements(doc, 'tr2bl')[0], 'color')).toBe('0000FF');
     expect(Object.keys(borders('pBdr'))).toEqual(['top', 'left', 'bottom', 'right']);
     // DOCX readers refuse unknown border names; every emitted value must be one the schema defines.

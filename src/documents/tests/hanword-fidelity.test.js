@@ -424,7 +424,14 @@ describe('line spacing bounds', () => {
     para.line = -2147483648; para.lineType = 2;
     expect(xmlFiles(model)['word/document.xml']).toContain('w:line="1" w:lineRule="atLeast"');
     para.line = 2147483647; para.lineType = 1;
-    expect(xmlFiles(model)['word/document.xml']).toContain('w:line="31680" w:lineRule="exact"');
+    // A fixed line height stops at the 600 pt the editor takes; what it loses goes below the paragraph, up to as much again.
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="12000" w:line="12000" w:lineRule="exact"');
+    para.line = 64000;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="800" w:line="12000" w:lineRule="exact"');
+    para.line = 60000;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:after="0" w:line="12000" w:lineRule="exact"');
+    para.line = 900; para.lineType = 0;
+    expect(xmlFiles(model)['word/document.xml']).toContain('w:line="1200" w:lineRule="auto"');
     para.line = 160; para.lineType = 0;
     expect(xmlFiles(model)['word/document.xml']).toContain('w:line="384" w:lineRule="auto"');
   });
