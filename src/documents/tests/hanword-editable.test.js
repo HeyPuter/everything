@@ -219,6 +219,20 @@ describe('converted Hanword text boxes open for editing', () => {
     expectEditable(unused.pkg);
     expect(boxed(unused.xml())).toContain('<w:tab w:val="right" w:pos="800" w:leader="dot"/>');
   });
+  // The editor takes a note reference in body text only; its preview left the note of a text box out.
+  it('references a footnote of a text box beside the box, in order with the body notes', async () => {
+    const note = (text) => `<hp:ctrl><hp:footNote><hp:subList>${p(0, `<hp:t>${text}</hp:t>`)}</hp:subList></hp:footNote></hp:ctrl>`;
+    const { pkg, xml, warnings } = await open(box(p(0, `<hp:t>boxed</hp:t>${note('note in the box')}`)), `<hp:t>body</hp:t>${note('note in the body')}`);
+    expectEditable(pkg);
+    expect(boxed(xml())).not.toContain('footnoteReference');
+    // One reference each, the box's first: right after the drawing in the paragraph that holds it.
+    expect(xml().match(/<w:footnoteReference w:id="\d+"\/>/g)).toEqual(['<w:footnoteReference w:id="1"/>', '<w:footnoteReference w:id="2"/>']);
+    expect(xml()).toMatch(/<\/w:drawing><\/w:r>(<\/mc:\w+>)*<w:r><w:footnoteReference w:id="1"\/><\/w:r>/);
+    const notes = xml('word/footnotes.xml');
+    expect(notes.indexOf('note in the box')).toBeGreaterThan(-1);
+    expect(notes.indexOf('note in the box')).toBeLessThan(notes.indexOf('note in the body'));
+    expect(warnings).toContain('Footnotes and endnotes inside text boxes are referenced beside the box.');
+  });
   it('leaves a bookmark out of a text box', async () => {
     const { pkg, xml, warnings } = await open(box(p(0, '<hp:ctrl><hp:bookmark name="mark"/></hp:ctrl><hp:t>marked</hp:t>')), '<hp:ctrl><hp:bookmark name="kept"/></hp:ctrl><hp:t>body</hp:t>');
     expectEditable(pkg);

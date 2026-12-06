@@ -721,8 +721,8 @@ export function modelToDocx(model) {
       if (r.kind === 'revisionStart') { check(revisions.length < LIMITS.depth, 'This Hanword document has too many overlapping revisions.'); revisions.push(r); return ''; }
       if (r.kind === 'revisionEnd') { const index = revisions.findLastIndex((v) => v.id === r.id); if (index >= 0) revisions.splice(index, 1); return ''; }
       if (r.kind === 'image') { const native = pictureWithShadow(r); return wrap(native ? picture(native, owner) : shadowed(r, owner) || picture(r, owner), r); }
-      if (r.kind === 'shape') return wrap(liftedGroup(r, owner) || shadowed(r, owner) || shapeXml(r, owner), r);
-      if (r.kind === 'group') return wrap(groupXml(r, owner), r);
+      if (r.kind === 'shape') return wrap(withHoistedNotes(liftedGroup(r, owner) || shadowed(r, owner) || shapeXml(r, owner)), r);
+      if (r.kind === 'group') return wrap(withHoistedNotes(groupXml(r, owner)), r);
       if (r.kind === 'equation') {
         const math = equationToOmml(r.text, r);
         // The WordprocessingML schema admits math inside a deletion and a hyperlink alike: an equation goes with the text around it.
@@ -743,7 +743,12 @@ export function modelToDocx(model) {
       if (r.kind === 'note') {
         const kind = r.end ? 'endnotes' : 'footnotes', id = notes[kind].length + 1;
         notes[kind].push({ id, blocks: r.blocks }); rel('document', kind, `${kind}.xml`);
-        return wrap(`<w:r><w:${r.end ? 'endnote' : 'footnote'}Reference w:id="${id}"/></w:r>`, r);
+        const reference = `<w:r><w:${r.end ? 'endnote' : 'footnote'}Reference w:id="${id}"/></w:r>`;
+        // The editor takes a note reference in body text only; one inside a text box made the whole document a
+        // read-only preview that left the note out. The reference follows the box in the paragraph that holds it:
+        // the note keeps its text and its place in the numbering.
+        if (inTextBox && inBody) { hoistedNotes.push(reference); model.warnings.add('Footnotes and endnotes inside text boxes are referenced beside the box.'); return ''; }
+        return wrap(reference, r);
       }
       if (r.kind !== 'text') return '';
       const tag = textTag(), shape = { ...(model.chars[r.char] || {}), ...r.props, ...(r.highlight ? { highlight: r.highlight } : {}) };
@@ -814,6 +819,9 @@ export function modelToDocx(model) {
     return !ending ? result : result.endsWith('</w:p>') ? result.slice(0, -6) + ending + '</w:p>' : result + `<w:p>${ending}</w:p>`;
   }
   let inTextBox = 0;
+  // References of notes found inside text boxes, to follow the outermost drawing in the paragraph that holds it.
+  const hoistedNotes = [];
+  const withHoistedNotes = (drawing) => inTextBox || !hoistedNotes.length ? drawing : drawing + hoistedNotes.splice(0).join('');
   // Each table cell being written, innermost last: its writing width, for objects placed against their column, and
   // whether it holds anything that flows (text, a table, an object in line) for an object to share its space with.
   const cellStack = [];

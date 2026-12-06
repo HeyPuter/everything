@@ -629,3 +629,8 @@ each cause and opens the result with the editor's reader.
   read-only. Writing such an object so that text only goes above and below
   it (as Hancom lays it out) made the editor's layout of a 100-page report
   fail to settle, so the wrapping is written as it is.
+- The editor takes a footnote or endnote reference in body text only. One
+  inside a text box made the document a read-only preview that left the
+  note out. The reference now follows the box in the paragraph that holds
+  it, so the note keeps its text and its place in the numbering; a warning
+  reports it. Text boxes in headers and footers are unchanged.
