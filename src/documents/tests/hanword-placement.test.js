@@ -68,6 +68,27 @@ describe('Hanword object placement', () => {
     const doc = documentOf([`<hp:p><hp:run>${SECTION}</hp:run></hp:p><hp:p><hp:run>${content}</hp:run></hp:p>`]);
     expect(lineOf(anchorParagraph(doc))).not.toBe('exact:20');
   });
+  // Hanword places the box around a turned object (HWPX sz, the binary object header); the object's own size is the
+  // one before turning (curSz, the shape component). A DOCX frame is the object before turning, with the same center.
+  // Hancom's render of a 9000 by 3000 rectangle turned 30 degrees: HWPX drew it at the box's size, binary off its place.
+  const turnedRect = (angle, own, box, pos) => `<hp:rect textWrap="IN_FRONT_OF_TEXT"><hp:orgSz width="${own[0]}" height="${own[1]}"/><hp:curSz width="${own[0]}" height="${own[1]}"/><hp:rotationInfo angle="${angle}" centerX="0" centerY="0"/><hp:sz width="${box[0]}" height="${box[1]}"/><hp:pos treatAsChar="0" ${pos}/><hp:lineShape width="100" color="#000000"/></hp:rect>`;
+  const extents = (doc) => elements(doc, 'anchor').map((anchor) => { const e = elements(anchor, 'extent')[0]; return [Number(e.getAttribute('cx')) / EMU, Number(e.getAttribute('cy')) / EMU]; });
+  it('writes a turned HWPX object at its own size, centered in the box Hanword places', () => {
+    const doc = documentOf(body(turnedRect(30, [9000, 3000], [9294, 7098], 'horzRelTo="PAPER" horzOffset="29853" vertRelTo="PAPER" vertOffset="27951"')));
+    expect(extents(doc)).toEqual([[9000, 3000]]);
+    expect(positions(doc)).toEqual([[`page:${29853 + (9294 - 9000) / 2}`, `page:${27951 + (7098 - 3000) / 2}`]]);
+    expect(elements(doc, 'xfrm')[0].getAttribute('rot')).toBe(String(30 * 60000));
+  });
+  it('aligns the box around a turned object, not the object before turning', () => {
+    const doc = documentOf(body(turnedRect(90, [9000, 3000], [3000, 9000], 'horzRelTo="PAGE" horzAlign="RIGHT" horzOffset="1000" vertRelTo="PAGE" vertOffset="2000"')));
+    // The box ends 1000 units before the right margin of the 42520-unit text area; the frame is 3000 units wider on each side.
+    expect(positions(doc)).toEqual([[`margin:${42520 - 3000 - 1000 - 3000}`, `margin:${2000 + 3000}`]]);
+  });
+  it('keeps the recorded size of an object whose sizes do not describe a turned box', () => {
+    const doc = documentOf(body(turnedRect(30, [9000, 3000], [9000, 3000], 'horzRelTo="PAPER" horzOffset="1000" vertRelTo="PAPER" vertOffset="2000"'), turnedRect(0, [4000, 2000], [8000, 4000], 'horzRelTo="PAPER" horzOffset="1000" vertRelTo="PAPER" vertOffset="9000"')));
+    expect(extents(doc)).toEqual([[9000, 3000], [8000, 4000]]);
+    expect(positions(doc)).toEqual([['page:1000', 'page:2000'], ['page:1000', 'page:9000']]);
+  });
   it('keeps a page-wide band beside a top-and-bottom object offset from the right margin', () => {
     const doc = documentOf(body(rect('horzRelTo="PAGE" horzAlign="RIGHT" horzOffset="5000" vertRelTo="PAGE" vertOffset="2000"', 'TOP_AND_BOTTOM')));
     const anchor = elements(doc, 'anchor')[0];

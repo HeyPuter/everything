@@ -562,3 +562,11 @@ each cause and opens the result with the editor's reader.
   107 px in Hancom's render measured 123 px, now 109). The margins written
   for the row's cells are taken off the minimum height. Exact heights, used
   for artwork in merged cells, are unchanged.
+- Hanword places the box around a turned object (HWPX `sz`, the binary object
+  header); the object's own size is the one before turning (`curSz`, the
+  shape component). A DOCX frame is the object before turning and shares the
+  box's center. HWPX took the box as the object's size, so a turned picture
+  or shape came out too large; binary placed the frame at the box's corner,
+  so it sat up and left of its place. Both now write the object's own size,
+  centered in the box, and match Hancom's render of the same document in
+  both formats to the pixel.

@@ -250,6 +250,19 @@ describe('Hanword section and table fidelity', () => {
     expect(elements(doc, 'srgbClr').map((c) => c.getAttribute('val'))).toEqual(['ffddee', '112233']);
     expect(elements(doc, 'extent')[0].getAttribute('cx')).toBe('1524000');
   });
+  // The object header of a turned binary object holds the box around it, which Hanword places; the shape component
+  // holds the object before turning. Placed at the box's corner, a turned shape sat up and left of its place.
+  it('centers a turned binary object in the box its header places', () => {
+    const component = concat(Buffer.from('$rec').reverse(), new Uint8Array(12), u32(9000), u32(3000), u32(9000), u32(3000), u32(0), u16(30), new Uint8Array(8), u16(0), new Uint8Array(48), u32(0), u32(100), u32(1), [0], u32(0));
+    // Not in line; placed against the paper (the header's flags are zero), in front of the text.
+    const header = concat(u32(3 << 21), u32(27951), u32(29853), u32(9294), u32(7098), u32(0), new Uint8Array(8));
+    const model = parseHwp5(hwp({ sections: [paragraph(controlText(11, 'gso '), { children: [concat(ctrl('gso ', header), record(76, 2, component), record(79, 3, concat([0], new Uint8Array(32))))] })] }));
+    const shape = model.sections[0].blocks[0].runs.find((r) => r.kind === 'shape');
+    expect([shape.width, shape.height, shape.bounds]).toEqual([9000, 3000, { width: 9294, height: 7098 }]);
+    const doc = parse(xmlFiles(model)['word/document.xml']);
+    expect(elements(doc, 'posOffset').map((p) => Number(p.textContent) / 127)).toEqual([29853 + (9294 - 9000) / 2, 27951 + (7098 - 3000) / 2]);
+    expect(elements(doc, 'extent')[0].getAttribute('cx')).toBe(String(9000 * 127));
+  });
   it('uses intrinsic raster size for binary cropping even when the picture is resized', () => {
     const png = pngImage(400, 200);
     const picture = concat(ctrl('gso ', concat(u32(1), new Uint8Array(8), u32(7200), u32(3600))), record(85, 2, concat(new Uint8Array(44), u32(7500), u32(1500), u32(22500), u32(13500), new Uint8Array(11), u16(1))));

@@ -385,7 +385,7 @@ export function modelToDocx(model) {
     const layout = run.layout, section = currentSection;
     if (layout?.wrap !== 'topAndBottom' || !['page', 'margin'].includes(layout.v) || (section?.columns || 1) !== 1 || !['page', 'margin', 'column'].includes(layout.h)) return null;
     const p = section?.page || DEFAULT_PAGE, left = (p.left || 0) + (p.gutter || 0), right = p.width - (p.right || 0);
-    const [from, span] = layout.h === 'page' ? [0, p.width] : [left, right - left], width = Number(run.width) || 0;
+    const [from, span] = layout.h === 'page' ? [0, p.width] : [left, right - left], width = Number(run.bounds?.width ?? run.width) || 0;
     const placed = anchorPosition('H', layout.h, layout.hAlign, layout.x, width);
     const x = placed.align === 'center' ? from + (span - width) / 2 : placed.align === 'right' ? from + span - width : from + placed.offset;
     const margins = layout.margins || {}, gap = (n) => Math.max(0, Math.round(n));
@@ -412,10 +412,13 @@ export function modelToDocx(model) {
     const layout = run.layout, type = layout ? 'anchor' : 'inline', cell = currentCell();
     const wide = columnWideSquare(run), margin = (side) => wide && ['left', 'right'].includes(side) ? wide[side] : layout?.margins?.[side] || 0;
     const distances = ['top', 'bottom', 'left', 'right'].map((side) => `dist${side[0].toUpperCase()}="${Math.max(0, Math.min(4294967295, Math.round(margin(side) * 127)))}"`).join(' ');
-    const position = (axis, relative, offset, align, size) => {
+    // Hanword places the box around a turned object; a DOCX frame is the object before turning, with the same center.
+    const position = (axis, relative, offset, align, own) => {
+      const size = Number(run.bounds?.[axis === 'H' ? 'width' : 'height'] ?? own), inset = (size - own) / 2;
       let placed = anchorPosition(axis, relative, align, offset, size);
       // The editor places an object against its table cell by offsets alone.
       if (placed.align && cell && axis === 'H' && relative === 'column' && size >= 0) placed = { offset: placed.align === 'center' ? (cell.width - size) / 2 : cell.width - size };
+      if (!placed.align && Number.isFinite(inset)) placed = { offset: placed.offset + inset };
       const emu = Math.round((placed.offset || 0) * 127), bounded = Math.max(-2147483648, Math.min(2147483647, emu));
       if (emu !== bounded) model.warnings.add('A drawing position exceeds the supported DOCX range and was limited.');
       return `<wp:position${axis} relativeFrom="${xml(relative)}">${placed.align ? `<wp:align>${placed.align}</wp:align>` : `<wp:posOffset>${bounded}</wp:posOffset>`}</wp:position${axis}>`;
@@ -531,7 +534,8 @@ export function modelToDocx(model) {
     const { copy, dx, dy } = shadow, base = { ...run, shadow: undefined, effects: run.effects ? { ...run.effects, shadow: undefined } : run.effects, layout: undefined, x: Math.max(0, -dx), y: Math.max(0, -dy) };
     const child = { ...copy, x: Math.max(0, dx), y: Math.max(0, dy) };
     model.warnings.add('Drop shadows are drawn as a shadow-colored copy behind the object, grouped with it.');
-    return groupXml({ kind: 'group', width: run.width + Math.abs(dx), height: run.height + Math.abs(dy), layout: run.layout, alt: run.alt, children: [child, base] }, owner);
+    return groupXml({ kind: 'group', width: run.width + Math.abs(dx), height: run.height + Math.abs(dy), layout: run.layout, alt: run.alt, children: [child, base],
+      bounds: run.bounds && { width: run.bounds.width + Math.abs(dx), height: run.bounds.height + Math.abs(dy) } }, owner);
   }
   /**
    * A drawing inside a text box's own paragraphs (a picture framed by a box, a

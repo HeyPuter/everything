@@ -482,6 +482,9 @@ export function parseHwp5(bytes) {
             const initialWidth = sr.u32(), initialHeight = sr.u32(), width = sr.u32(), height = sr.u32(), flags = sr.u32(), rotation = (sr.u16() << 16) >> 16; sr.skip(8);
             const count = sr.u16(), matrix = drawingMatrix(sr, count);
             const properties = { ...size, width: width || initialWidth || size.width, height: height || initialHeight || size.height, rotation, flipH: !!(flags & 1), flipV: !!(flags & 2) };
+            // A turned object is placed by the box around it, the size in its object header; its own size is the
+            // one before turning. The two share a center.
+            if (!grouped && rotation % 360 && size.width > 0 && size.height > 0) properties.bounds = { width: size.width, height: size.height };
             if (grouped && shapeId !== '$con') {
               // A member scaled to nothing is left out of the group, not the whole document.
               try { Object.assign(properties, groupPlacement(matrix, initialWidth, initialHeight, warnings)); } catch (e) {

@@ -280,6 +280,15 @@ export function parseHwpx(bytes) {
       if (wrap === 'TIGHT' || wrap === 'THROUGH') warnings.add('Contour wrapping is approximated with rectangular wrapping.');
     }
     const properties = { width: dimension('width', fallback.width ?? 14400), height: dimension('height', fallback.height ?? 14400), layout, alt: children(n, 'shapeComment')[0]?.textContent || '', rotation: num(children(n, 'rotationInfo')[0], 'angle'), flipH: yes(children(n, 'flip')[0], 'horizontal'), flipV: yes(children(n, 'flip')[0], 'vertical'), ...hyperlinkTarget(attr(n, 'href')) };
+    // sz is the box around a turned object, the one Hanword places; curSz is the object before turning, which is what
+    // a DOCX frame is. Taken as the object's size, the box made a turned picture or shape too large (a picture
+    // turned 34 degrees came out a third larger than in Hancom's render).
+    const turned = properties.rotation % 360 && !inGroup && n.localName !== 'line' && attr(size, 'widthRelTo', 'ABSOLUTE') === 'ABSOLUTE' && attr(size, 'heightRelTo', 'ABSOLUTE') === 'ABSOLUTE';
+    if (turned) {
+      const own = { width: num(current, 'width'), height: num(current, 'height') }, angle = properties.rotation * Math.PI / 180, cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+      const box = { width: own.width * cos + own.height * sin, height: own.width * sin + own.height * cos }, near = (a, b) => Math.abs(a - b) <= Math.max(100, b * 0.03);
+      if (own.width > 0 && own.height > 0 && near(box.width, properties.width) && near(box.height, properties.height)) Object.assign(properties, own, { bounds: { width: properties.width, height: properties.height } });
+    }
     if (inGroup) {
       const matrices = children(children(n, 'renderingInfo')[0]).filter((m) => ['transMatrix', 'scaMatrix', 'rotMatrix'].includes(m.localName));
       if (matrices.length) {
